@@ -34,10 +34,30 @@ describe("openapi.yaml describes the API that exists", () => {
       // Fill path templates with values that exist, so a 404 means the route is
       // missing rather than the example being wrong.
       const probe = path.replace("{id}", "GEN").replace("{num}", "1");
-      const query = probe === "/passages" ? "?ref=John+3:16" : probe === "/search" ? "?q=shepherd" : "";
+      const query =
+        probe === "/passages" || probe === "/proof"
+          ? "?ref=John+3:16"
+          : probe === "/search"
+            ? "?q=shepherd"
+            : probe === "/apparatus"
+              ? "?ref=Jude+1:5&translation=sblgnt"
+              : "";
       const response = await app.fetch(new Request(`https://colophon.test${probe}${query}`));
       expect({ path, status: response.status }).toEqual({ path, status: 200 });
     }
+  });
+
+  // The other direction. Every test above starts from the document and asks
+  // whether the code agrees; none noticed that /translations and /apparatus
+  // were shipped and absent from it. An endpoint a generated client cannot
+  // see is an endpoint that does not exist for the people the spec is for.
+  test("every route the API serves is documented", () => {
+    const documented = new Set([...SPEC.matchAll(/^ {2}(\/[A-Za-z0-9{}/_.:-]*):$/gm)].map((m) => m[1]!.replace(/\{(\w+)\}/g, ":$1")));
+    // `/` is the demo page and `/openapi.yaml` is the spec itself.
+    const exempt = new Set(["/", "/openapi.yaml", "/*"]);
+    const served = new Set(app.routes.filter((r) => r.method === "GET").map((r) => r.path));
+    const undocumented = [...served].filter((path) => !exempt.has(path) && !documented.has(path)).sort();
+    expect(undocumented).toEqual([]);
   });
 
   test("the spec is reachable from the API it documents", async () => {

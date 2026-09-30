@@ -1,6 +1,6 @@
 # State — read this first
 
-Last updated 11 September 2026 · public repo · deployed
+Last updated 29 September 2026 · public repo · deployed (the seal below is **built and tested, not yet deployed**)
 
 This file is a **progress tracker**, not the source of truth. The code is the
 source of truth; this exists so a session does not re-derive what an earlier one
@@ -38,6 +38,17 @@ not manuscripts.
 same semantic questions and writes a capability matrix. Published for
 transparency, not criticism.
 
+**A seal (29 September 2026): a publisher-signed commitment to every word, with
+per-verse proofs.** `GET /seal` and `GET /proof`, specified in `verify/SPEC.md` and
+implemented twice — `src/seal.ts` builds and serves, `verify/verify.mjs` checks, sharing
+no code. RFC 6962's Merkle tree over each chapter's leaves (superscription, verses,
+subscription), then over the chapters, signed with Ed25519. **Nothing is signed on the
+reference deployment**: signing needs a key only the publisher should hold, so
+`src/data/signatures.ts` is empty and `/seal` says `unsigned`. `docs/PUBLISHERS.md` is the
+pitch. The construction is standard; its assembly here has had no outside review.
+The same ASV built from USFM instead of USFX gets a different `REVISION_ID` and
+`GENERATION_ID` and the identical `TEXT_ROOT` — measured, not reasoned.
+
 ### Checked facts
 
 `src/state.test.ts` asserts every row below against the code. If one drifts the
@@ -54,6 +65,9 @@ to make it pass, which fails too.
 | Registered translations | asv, dra, sblgnt |
 | REVISION_ID | 365da92d6d9b… |
 | GENERATION_ID | 1f4166f15db9… |
+| ASV TEXT_ROOT | 90f663364107… |
+| DRA TEXT_ROOT | adcbb05c4cbe… |
+| SBLGNT TEXT_ROOT | 00f941f8825a… |
 
 The test count is deliberately absent. It changed on nearly every commit, went
 stale as "186" while the suite ran 214, and tells a new session nothing that
@@ -66,9 +80,10 @@ the command that refreshes it; re-run before relying on one.
 
 | Measurement | Value | Refresh with |
 |---|---|---|
-| Contract | 56/56 responses conform to `openapi.yaml` (11 September — two new `501` cases added when `/apparatus` shipped) | `bun run check:contract` |
-| Bundle | 4.89 MB gzip against a 10 MB limit (paid plan; 3 MB is free-tier, which this deployment now exceeds) — 11 September deploy output, after adding the SBLGNT text and apparatus | `bun run deploy` output, or `check:platform --probe-limit` |
+| Contract | 76/76 responses conform to `openapi.yaml` (29 September — `/translations`, `/apparatus`, `/seal` and `/proof` are now in the spec; the first two shipped undocumented, and a test now fails if a route is served but absent from it) | `bun run check:contract` |
+| Bundle | 5.08 MB gzip against a 10 MB limit (paid plan; 3 MB is free-tier, which this deployment exceeds) — 29 September `wrangler deploy --dry-run`, after adding the seals (+~0.2 MB; 4.89 before) | `bun run deploy` output, or `check:platform --probe-limit` |
 | Production CPU | median 9-39 ms, worst 47-112 ms over eight runs (10 September, before the SBLGNT deploy — **not re-measured since**; the passage-read and apparatus-lookup paths both grew a translation-keyed branch, so treat this number as stale until re-checked, not as current). No CPU cap enforced. | `bun run check:platform` |
+| Proof cost | Local only: ~2 ms for one verse, ~20 ms for 100 verses of Psalm 119 (29 September). **Production `/proof` CPU is not measured**; production ran ~4x slower than local for everything else | `wrangler tail`, then compare `cpuTime` |
 | Repo | `github.com/hellobensmith/colophon`, **public** | — |
 
 ```bash
@@ -81,6 +96,8 @@ bun run check:platform      # re-measures the platform claims below against prod
 bun run check:platform --probe-limit   # also verifies the real bundle limit
 bun conformance/run.ts --cached   # replay the matrix offline
 bun run deploy
+bun run seal:build          # recompute each edition's text root (build:data does this itself)
+bun run seal:vectors        # regenerate verify/vectors.json — only when the scheme changes
 ```
 
 ---
@@ -573,6 +590,29 @@ which text it is holding. Repo, Worker, package and docs all renamed; the old
     class, tokenizing the whole SBLGNT to zero tokens as written. `sblgnt`
     registers with no search index and relies on the existing per-edition
     gate rather than shipping a half-built tokenizer.
+
+12. **The seal is unsigned, and the signing key is Ben's to make.** Deliberately not
+    generated in a session: a key that has touched a transcript is not a publisher's
+    trust root. `bun scripts/seal.ts keygen ~/.colophon/seal-key.json`, announce the key
+    id on a channel readers already trust, *then* `sign`, then `bun run deploy`.
+13. **Adding an edition takes about six hand-edited files** (`src/canon.ts`,
+    `src/translations.ts`, `src/corpus.ts`, `src/seal-serve.ts`, `scripts/editions.ts`, an
+    authored `src/expectations/` set). That is the largest gap between "a publisher can
+    run this themselves" and what is true. The fix is one `edition.json` and a generated
+    registry; not started, not small — the Worker has no loader, so the registry has to be
+    generated static imports, and `EditionId` stops being a closed type.
+14. **No key rotation or revocation in `colophon-seal-v1`.** A compromised key can only be
+    answered by announcing a new key id. Needs a design (and a v2 scheme id), ideally with
+    a publisher, not in the abstract.
+15. **The seal has had no outside review.** One real flaw was found during development
+    (both verifiers checked only the first leaf per chapter) by a mutation test. A
+    cryptographer's read is the highest-value external input available.
+16. **The licence was chosen without Ben.** Apache-2.0 (the LICENSE file) was added on 29
+    September because the repository had none, which is not open source whatever the
+    intent. Chosen for its patent grant, since others are meant to implement the spec;
+    MIT is the alternative. Ben can overrule it before anyone relies on it.
+17. **"Nothing else does this" is unchecked.** `docs/PUBLISHERS.md` says so. Only the
+    seven APIs in `conformance/` were ever looked at, and they were not probed for it.
 
 ---
 

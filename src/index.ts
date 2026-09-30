@@ -19,6 +19,7 @@ import {
 import {
   ParseError,
   parseReference,
+  locate,
   chapterCount,
   verseCount,
   dataAvailabilityOf,
@@ -40,6 +41,14 @@ import {
   SEARCHABLE_TRANSLATIONS,
 } from "./search.ts";
 import { apparatusFor, APPARATUS_TRANSLATIONS } from "./apparatus.ts";
+import {
+  hasSignature,
+  proveTargets,
+  sealReport,
+  SEALED_TRANSLATIONS,
+  type ProofTarget,
+} from "./seal-serve.ts";
+import { SEAL_SCHEME } from "./seal.ts";
 import { DEMO_HTML } from "./demo.ts";
 import {
   DEFAULT_TRANSLATION,
@@ -64,6 +73,15 @@ const MAX_SEARCH_LIMIT = 100;
  * for the other.
  */
 const MAX_APPARATUS_NOTES = 2000;
+
+/**
+ * Proof limits, counted in verses and in chapters. A proof hashes one whole
+ * chapter however few of its verses were asked for, so the second limit is the
+ * one that bounds CPU: a hundred verses in one chapter cost one chapter, a
+ * hundred spread over a hundred chapters would cost a hundred.
+ */
+const MAX_PROOF_VERSES = 100;
+const MAX_PROOF_CHAPTERS = 4;
 
 /**
  * Longest input accepted for a reference or a query.
@@ -326,6 +344,10 @@ app.get("/translations", (context) => {
         capabilities: {
           search: SEARCHABLE_TRANSLATIONS.includes(id),
           apparatus: APPARATUS_TRANSLATIONS.includes(id),
+          seal: {
+            proofs: SEALED_TRANSLATIONS.includes(id),
+            signed: hasSignature(id),
+          },
           psalm_numbering: translation.psalmSchemes,
           testaments: [...testaments].sort(),
         },
@@ -589,6 +611,110 @@ app.get("/apparatus", (context) => {
   });
 });
 
+/**
+ * The seal: a commitment to every word this edition serves, and whether its
+ * publisher has signed it. See `src/seal.ts` and `verify/SPEC.md`.
+ *
+ * `status` is what this deployment can check by itself — that a signature is
+ * present, valid, and over the text now being served. It cannot say the key is
+ * the publisher's. A caller decides that by pinning the key id the publisher
+ * announced through some channel this API is not part of, and running
+ * `verify/verify.mjs`, which does not trust this server to report its own status.
+ */
+app.get("/seal", async (context) => {
+  const translation = translationOf(context);
+  const report = await sealReport(translation.meta.id);
+  const identity = identityOf(translation.meta.id);
+  context.header("Cache-Control", DAILY);
+  return context.json({
+    translation: translation.meta,
+    edition_id: identity.editionId,
+    revision_id: identity.revisionId,
+    generation_id: identity.generationId,
+    scheme: SEAL_SCHEME,
+    text_root: report.textRoot,
+    chapters: report.chapters,
+    leaves: report.leaves,
+    status: report.status,
+    detail: report.detail,
+    signed: report.signed,
+  });
+});
+
+/**
+ * Inclusion proofs for the verses a reference selects: each verse, with the
+ * hashes that tie it to the edition's root. Check them against a root the
+ * publisher signed and the text is proved, whichever host served it.
+ */
+app.get("/proof", async (context) => {
+  const translation = translationOf(context);
+  const reference = context.req.query("ref");
+  if (reference === undefined || reference.trim() === "") {
+    throw new HttpError(400, "bad_request", 'The "ref" query parameter is required, for example ?ref=John 3:16');
+  }
+  if (reference.length > MAX_INPUT_LENGTH) {
+    throw new HttpError(
+      400,
+      "bad_request",
+      `A reference may be at most ${MAX_INPUT_LENGTH} characters; this one is ${reference.length}.`,
+    );
+  }
+
+  const parsed = parseReference(reference, { numbering: "english", translation: translation.meta.id });
+  if (parsed.verseCount > MAX_PROOF_VERSES) {
+    throw new HttpError(
+      413,
+      "payload_too_large",
+      `That reference covers ${parsed.verseCount} verses; a proof request is limited to ${MAX_PROOF_VERSES}. Request a smaller range.`,
+    );
+  }
+
+  const byChapter = new Map<string, { book: string; chapter: number; verses: number[] }>();
+  for (const segment of parsed.segments) {
+    for (let sequence = segment.start.sequence; sequence <= segment.end.sequence; sequence += 1) {
+      const place = locate(sequence, translation.meta.id);
+      const key = `${place.book}.${place.chapter}`;
+      const entry = byChapter.get(key) ?? { book: place.book, chapter: place.chapter, verses: [] };
+      entry.verses.push(place.verse);
+      byChapter.set(key, entry);
+    }
+  }
+  if (byChapter.size > MAX_PROOF_CHAPTERS) {
+    throw new HttpError(
+      413,
+      "payload_too_large",
+      `That reference spans ${byChapter.size} chapters; a proof request is limited to ${MAX_PROOF_CHAPTERS}, ` +
+        `because each chapter is hashed in full. Request fewer chapters.`,
+    );
+  }
+
+  // A chapter's superscription is proved with the passage when the range starts
+  // at verse 1, its subscription when the range reaches the last verse — the
+  // headings printed with the passage, not a separate thing to ask for.
+  const targets: ProofTarget[] = [...byChapter.values()].map((entry) => {
+    const last = translation.verseCounts[entry.book]![entry.chapter - 1]!;
+    return {
+      book: entry.book,
+      chapter: entry.chapter,
+      verses: entry.verses,
+      title: entry.verses.includes(1),
+      subscription: entry.verses.includes(last),
+    };
+  });
+
+  const bundle = await proveTargets(translation.meta.id, targets);
+  const identity = identityOf(translation.meta.id);
+  context.header("Cache-Control", VERSE_DATA);
+  return context.json({
+    reference: parsed.reference,
+    translation: translation.meta,
+    edition_id: identity.editionId,
+    revision_id: identity.revisionId,
+    generation_id: identity.generationId,
+    ...bundle,
+  });
+});
+
 app.get("/search", (context) => {
   const translation = translationOf(context);
   // An edition without an index cannot be searched, and answering from
@@ -685,7 +811,7 @@ app.notFound((context) =>
       error: "not_found",
       detail:
         "Unknown endpoint. Available: /openapi.yaml, /health, /translations, /books, " +
-        "/books/:id, /books/:id/chapters/:num, /passages, /search, /apparatus",
+        "/books/:id, /books/:id/chapters/:num, /passages, /search, /apparatus, /seal, /proof",
     },
     404,
   ),

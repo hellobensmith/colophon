@@ -64,6 +64,34 @@ label must retire caches but must not invalidate a saved coordinate.
 - Ranking literal matches above morphological relatives was tried and rejected —
   it buried `spake`, `saith` and `went`. See the README.
 
+## The seal
+
+`src/seal.ts` implements `verify/SPEC.md`; `verify/verify.mjs` implements it again,
+sharing nothing. Both exist on purpose.
+
+- **`TEXT_ROOT` is not a third identity.** It is a pure function of the text the API
+  serves and moves exactly when that text does. It is deliberately outside the
+  generation manifest: a metadata correction must not invalidate a publisher's
+  signature. Do not fold it into `GENERATION_ID`, and do not treat it as a replacement
+  for `REVISION_ID` — it is the finer anchor (a parser fix moves it and not the
+  revision), not the same one.
+- **Never let a check share code with the thing it checks.** The server verifies its own
+  proofs before answering, and tests verify the server's output with `verify/verify.mjs`.
+  A shared bug passes a self-check. Keep the verifier free of imports from `src/`.
+- **Verify every leaf's own path.** Both implementations once verified only the first
+  leaf of each chapter and waved the rest through; a mutation test found it. Any change
+  to verification must keep `must_fail` in `verify/vectors.json` failing.
+- **The seal must never be behind the data.** `build:data` recomputes it; `bun test`
+  fails if `SEALED_GENERATION_ID` or the root disagrees with the served text. If it does,
+  run `bun run seal:build` — do not edit the test.
+- **Never generate, hold or commit a signing key.** Signing is the publisher's act, with
+  a key only they hold. `scripts/seal.ts keygen` refuses to write inside the repo, and
+  `.gitignore` excludes key files. `src/data/signatures.ts` is empty until a publisher
+  signs; do not fill it with a test key.
+- **Changing the scheme means a new scheme id.** Anything that changes a hash preimage,
+  the tree shape or the statement is `colophon-seal-v2`, not an edit — a signature made
+  under v1 must keep meaning what it meant.
+
 ## Conformance
 
 `conformance/` measures seven public Scripture APIs against the same semantic

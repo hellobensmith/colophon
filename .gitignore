@@ -4,3 +4,7 @@ node_modules/
 *.log
 .cache/
 conformance/.cache/
+
+# A publisher's signing key must never be committed.
+*seal-key*.json
+*.seal-key

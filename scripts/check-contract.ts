@@ -117,6 +117,18 @@ const SUCCESSES: readonly (readonly [string, string])[] = [
   ["/passages?ref=John%203:16&translation=asv", "/passages"],
   ["/books?translation=asv", "/books"],
   ["/search?q=the", "/search"],
+  ["/translations", "/translations"],
+  ["/apparatus?ref=Jude%201:5&translation=sblgnt", "/apparatus"],
+  ["/apparatus?ref=Mark%209:38&translation=sblgnt", "/apparatus"],
+  ["/seal", "/seal"],
+  ["/seal?translation=dra", "/seal"],
+  ["/seal?translation=sblgnt", "/seal"],
+  ["/proof?ref=John%203:16", "/proof"],
+  ["/proof?ref=Psalm%2023", "/proof"],
+  ["/proof?ref=Habakkuk%203:19", "/proof"],
+  ["/proof?ref=Matthew%2017:21", "/proof"],
+  ["/proof?ref=Esther%2014:1&translation=dra", "/proof"],
+  ["/proof?ref=Romans%2016:24&translation=sblgnt", "/proof"],
   // Ordinary long phrases made of common words: served, never refused.
   ["/search?q=and+it+came+to+pass+in+the+days+of+the+king", "/search"],
 ];
@@ -166,6 +178,14 @@ const ERRORS: readonly (readonly [string, number])[] = [
   // exposed the gap by being the first edition to actually need it.
   ["/search?q=beginning&translation=sblgnt", 501],
   ["/passages?ref=Psalm%2050:2&numbering=hebrew&translation=dra", 501],
+  ["/apparatus?ref=John%203:16", 501],
+  ["/apparatus", 501],
+  ["/proof", 400],
+  ["/proof?ref=Jo%203:16", 400],
+  ["/proof?ref=John%203:99", 404],
+  ["/proof?ref=Psalm%20119:1-101", 413],
+  ["/proof?ref=Psalm%20131:1-135:21", 413],
+  ["/seal?translation=kjv", 404],
 ];
 
 for (const [url, specPath] of SUCCESSES) {

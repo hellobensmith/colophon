@@ -28,6 +28,12 @@ holding.
 
 The ASV is public domain. So is this data. Nothing here costs money to run.
 
+**Publishing a text of your own?** Colophon holds nobody's text. You run it, and you
+sign your edition with a key only you hold, so that any verse from any host can be
+proved against your signature — offline, with no call to us. See
+[`docs/PUBLISHERS.md`](docs/PUBLISHERS.md), and [`verify/SPEC.md`](verify/SPEC.md) for
+the standard it rests on.
+
 **Working on this?** `docs/STATE.md` carries the current phase, the decisions
 already settled and why, and the facts that were costly to establish.
 `CLAUDE.md` carries the invariants that must not be violated.
@@ -49,7 +55,7 @@ Measured on the deployed Worker rather than a laptop, and re-measured by
 
 | | Measured | Limit |
 | --- | --- | --- |
-| Bundle | 4.05 MB gzip (two translations) | 10 MB on this account's plan; 3 MB on the free plan |
+| Bundle | 5.08 MB gzip (three editions, with their seals) | 10 MB on this account's plan; 3 MB on the free plan |
 | CPU per request | 9–39 ms median, 47–112 ms worst | none enforced on this plan; 10 ms on the free plan |
 | Worker startup | ~19 ms | 1,000 ms |
 | Requests | — | 100,000/day on the free plan |
@@ -167,11 +173,15 @@ Every endpoint accepts `?translation=`, defaulting to `asv`.
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /health` | Liveness |
+| `GET /translations` | What each edition can do: search, apparatus, seal, psalm numbering |
 | `GET /books?tradition=` | Books in canon order |
 | `GET /books/:id` | One book |
 | `GET /books/:id/chapters/:num` | A chapter in full |
 | `GET /passages?ref=&numbering=` | Resolve a reference |
 | `GET /search?q=&limit=&offset=` | Ranked search |
+| `GET /apparatus?ref=` | Critical apparatus, for editions that embed one (SBLGNT) |
+| `GET /seal` | The edition's text root, and whether its publisher has signed it |
+| `GET /proof?ref=` | Inclusion proofs tying each verse to the text root |
 
 `openapi.yaml` is the source of truth for every response shape, and the test
 suite checks live responses against it.
@@ -237,6 +247,39 @@ someone saved into the text. One identifier gets exactly one of those right.
 source hash, artifact hashes, policy versions, and the corpus counts. Rebuilding
 from identical source reproduces the same `generation_id` byte for byte. Each
 edition keeps its own, because each is a separate published thing.
+
+## Verifiable text — the seal
+
+Every edition has a **text root**: the root of a Merkle tree (RFC 6962, the kind
+Certificate Transparency uses) over every verse, footnote, superscription and
+subscription it serves. A publisher signs that one value with an Ed25519 key of their
+own. Then any verse, from any host, proves against the signature:
+
+```bash
+curl 'localhost:8787/seal'                          # the root, and who (if anyone) signed it
+curl 'localhost:8787/proof?ref=John+3:16'           # the verse, with the hashes tying it to the root
+node verify/verify.mjs http://localhost:8787 "John 3:16" --pin <key id the publisher announced>
+```
+
+`verify/verify.mjs` is one file with no dependencies, runs in Node, Bun, Deno and a
+browser, and shares no code with the server: it is written from
+[`verify/SPEC.md`](verify/SPEC.md) and checked against
+[`verify/vectors.json`](verify/vectors.json). It fetches the passage *and* its proof
+and requires them to agree, so a host cannot show one text and prove another.
+
+**Nothing is signed yet on the reference deployment.** `GET /seal` reports
+`"status": "unsigned"`, and the verifier says so: without a signature the root is only
+the host's own claim, and it tells you that rather than passing. Signing needs the
+publisher's key, which is the publisher's to make and hold —
+`bun scripts/seal.ts keygen` and `sign`; see [`docs/PUBLISHERS.md`](docs/PUBLISHERS.md).
+
+A signature with no key you trust proves only that *someone* signed. Pin the key id the
+publisher announces through a channel you already trust, or pass `--root`.
+
+The root is a pure function of the served text, so it moves exactly when the words do —
+a corrected genre label moves `generation_id` and leaves it alone. It is also independent
+of the source format: the ASV built from eBible's USFX and from its USFM bundle get
+different `revision_id`s and the same root.
 
 ## The canons
 
@@ -433,6 +476,11 @@ NABRE order, Orthodox against Rahlfs-Hanhart's `Septuaginta`.
 | --- | --- |
 | `scripts/build-data.ts` | Download, parse, verify, generate |
 | `src/identity.ts` | Revision and generation identity |
+| `src/seal.ts` | The seal: Merkle tree, proofs, signatures — one implementation of `verify/SPEC.md` |
+| `src/seal-chapters.ts` | An edition's text arranged as the seal's tree sees it |
+| `src/seal-serve.ts` | Signature status and proof building for `/seal` and `/proof` |
+| `scripts/seal.ts` | Publisher tooling: `build`, `keygen`, `sign`, `vectors` |
+| `verify/` | The standard: `SPEC.md`, `vectors.json`, and an independent verifier |
 | `src/tokenize.ts` | The one tokenizer, shared by index and query |
 | `src/document.ts` | The shared document/ledger shape every reader produces |
 | `src/ingest.ts` | Format dispatch — USFX, USFM, or USX in |
@@ -454,3 +502,11 @@ Text from [ebible.org](https://ebible.org/Scriptures/eng-asv_usfx.zip), the
 USFX edition of the American Standard Version (1901). Public domain. The
 Douay-Rheims comes from the same publisher, as
 [engDRA](https://ebible.org/Scriptures/engDRA_usfx.zip), also public domain.
+
+## License
+
+The code, the specification in `verify/SPEC.md`, and the test vectors are
+[Apache-2.0](LICENSE). The text of each edition is licensed as that edition says — the
+ASV and Douay-Rheims are public domain, the SBL Greek New Testament is CC BY 4.0 with
+the attribution `GET /translations` reports — and this repository's licence does not
+change that. An edition you add is licensed as you say.

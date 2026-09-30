@@ -16,7 +16,10 @@
     "lint:fast": "oxlint",
     "lint:types": "oxlint --type-aware",
     "lint": "bun run lint:fast && bun run lint:types",
-    "postinstall": "git config core.hooksPath .githooks 2>/dev/null || echo 'hooks: skipped (not a git checkout)'"
+    "postinstall": "git config core.hooksPath .githooks 2>/dev/null || echo 'hooks: skipped (not a git checkout)'",
+    "seal:build": "bun scripts/seal.ts build",
+    "seal:vectors": "bun scripts/seal.ts vectors",
+    "verify:selftest": "node verify/selftest.mjs"
   },
   "dependencies": {
     "hono": "4.13.5"
@@ -28,5 +31,6 @@
     "oxlint-tsgolint": "7.0.2001",
     "typescript": "7.0.2",
     "wrangler": "4.128.0"
-  }
+  },
+  "license": "Apache-2.0"
 }

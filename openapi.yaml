@@ -414,6 +414,208 @@ paths:
                     items: { $ref: "#/components/schemas/SearchResult" }
         "400": { $ref: "#/components/responses/BadRequest" }
 
+  /translations:
+    get:
+      summary: What each edition on this deployment can do
+      description: |
+        Every registered edition, with capabilities derived from the same
+        registries the routes gate on — never hand-maintained — so a generic
+        client can discover what to ask each edition for instead of guessing and
+        receiving a 501.
+      responses:
+        "200":
+          description: The registered editions, in the order they are offered.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [default, translations]
+                additionalProperties: false
+                properties:
+                  default: { type: string }
+                  translations:
+                    type: array
+                    items: { $ref: "#/components/schemas/TranslationEntry" }
+
+  /apparatus:
+    get:
+      summary: The critical apparatus for a reference
+      description: |
+        Textual variants an edition's own text does not carry inline. Available
+        only for editions that embed one (see `capabilities.apparatus` on
+        `/translations`); any other edition answers 501 rather than an empty
+        list a caller could not tell from "no variants here".
+
+        The SBLGNT's apparatus is a collation of *printed editions* — WH, Treg,
+        NA27/NA28, RP and a few others — not manuscripts. It cites no papyri,
+        uncials, minuscules or patristic witnesses.
+      parameters:
+        - name: translation
+          in: query
+          required: false
+          schema: { type: string, default: asv, example: sblgnt }
+        - name: ref
+          in: query
+          required: true
+          schema: { type: string, maxLength: 512, example: "Jude 1:5" }
+      responses:
+        "200":
+          description: Every note attached to the verses the reference selects.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reference, translation, notes]
+                additionalProperties: false
+                properties:
+                  reference: { type: string }
+                  translation: { $ref: "#/components/schemas/Translation" }
+                  notes:
+                    type: array
+                    items: { $ref: "#/components/schemas/ApparatusNote" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413":
+          description: The reference covers more than 500 verses, or carries more than 2000 notes.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "501":
+          description: No apparatus is embedded for the requested edition.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /seal:
+    get:
+      summary: A commitment to every word an edition serves, and whether its publisher signed it
+      description: |
+        `text_root` is the root of an RFC 6962 Merkle tree over every verse,
+        footnote, superscription and subscription the edition serves. A publisher
+        signs that one value with a key of their own; any verse from any host
+        can then be proved against it, offline. The construction, byte layouts
+        and test vectors are in `verify/SPEC.md`.
+
+        `status` is what this deployment can check by itself:
+
+        - `unsigned` — nobody has signed. The root is this host's own claim.
+        - `signed` — a signature is present, verifies, and covers the text now served.
+        - `stale` — a valid signature covers a *different* root: the text changed after signing.
+        - `invalid` — a signature is present and does not verify.
+
+        `signed` here does not mean the key is the publisher's. That is for the
+        reader to decide by pinning the key id the publisher announced elsewhere,
+        and by running `verify/verify.mjs`, which does not take this endpoint's
+        word for anything.
+      parameters:
+        - name: translation
+          in: query
+          required: false
+          schema: { type: string, default: asv, example: asv }
+      responses:
+        "200":
+          description: The seal.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  [translation, edition_id, revision_id, generation_id, scheme, text_root,
+                   chapters, leaves, status, detail, signed]
+                additionalProperties: false
+                properties:
+                  translation: { $ref: "#/components/schemas/Translation" }
+                  edition_id: { type: string }
+                  revision_id: { type: string }
+                  generation_id: { type: string }
+                  scheme: { type: string, enum: [colophon-seal-v1] }
+                  text_root:
+                    type: string
+                    description: Lowercase hex, 64 characters.
+                  chapters: { type: integer }
+                  leaves:
+                    type: integer
+                    description: Verses plus superscriptions plus subscriptions.
+                  status: { type: string, enum: [unsigned, signed, stale, invalid] }
+                  detail:
+                    type: [string, "null"]
+                    description: Why a present signature is not counted as `signed`.
+                  signed:
+                    type: [object, "null"]
+                    required: [payload, signature, publicKey, keyId]
+                    additionalProperties: false
+                    description: >
+                      The publisher's signed envelope, or null if there is none.
+                      `payload` is the exact bytes that were signed — base64url of
+                      UTF-8 canonical JSON — not JSON to be re-serialised: verify
+                      the signature over those bytes, then parse them.
+                    properties:
+                      payload: { type: string }
+                      signature: { type: string, description: base64url Ed25519 signature over the payload bytes. }
+                      publicKey: { type: string, description: base64url raw 32-byte Ed25519 public key. }
+                      keyId: { type: string, description: Hex SHA-256 of the raw public key. What a reader pins. }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /proof:
+    get:
+      summary: Inclusion proofs for the verses a reference selects
+      description: |
+        Each verse the reference selects, with the hashes that tie it to
+        `text_root`. A titled chapter's superscription is included when the range
+        begins at verse 1, its subscription when the range reaches the last verse.
+
+        Checked against a root the publisher signed, this proves the words — by
+        any host, offline. The server checks its own bundle against the sealed
+        root before answering and refuses with a 500 rather than serve text that
+        does not match.
+
+        Limited to 100 verses across at most 4 chapters, because each chapter
+        involved is hashed in full.
+      parameters:
+        - name: translation
+          in: query
+          required: false
+          schema: { type: string, default: asv, example: asv }
+        - name: ref
+          in: query
+          required: true
+          schema: { type: string, maxLength: 512, example: "John 3:16" }
+      responses:
+        "200":
+          description: A proof bundle.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  [reference, translation, edition_id, revision_id, generation_id, scheme,
+                   text_root, chapter_count, chapters, proofs]
+                additionalProperties: false
+                properties:
+                  reference: { type: string }
+                  translation: { $ref: "#/components/schemas/Translation" }
+                  edition_id: { type: string }
+                  revision_id: { type: string }
+                  generation_id: { type: string }
+                  scheme: { type: string, enum: [colophon-seal-v1] }
+                  text_root: { type: string }
+                  chapter_count:
+                    type: integer
+                    description: How many chapters the edition tree has.
+                  chapters:
+                    type: array
+                    items: { $ref: "#/components/schemas/ChapterProof" }
+                  proofs:
+                    type: array
+                    items: { $ref: "#/components/schemas/LeafProof" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413":
+          description: More than 100 verses, or more than 4 chapters.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
 components:
   responses:
     BadRequest:
@@ -542,3 +744,100 @@ components:
         verse: { type: integer }
         text: { type: string }
         score: { type: number, description: BM25 relevance; higher is better. }
+
+    TranslationEntry:
+      type: object
+      required: [id, name, language, license, year, source, capabilities]
+      additionalProperties: false
+      properties:
+        id: { type: string, enum: [asv, dra, sblgnt] }
+        name: { type: string }
+        language: { type: string }
+        license: { type: string }
+        license_url: { type: string }
+        attribution: { type: string }
+        year: { type: integer }
+        source:
+          type: object
+          required: [name, url, format]
+          additionalProperties: false
+          properties:
+            name: { type: string }
+            url: { type: string }
+            format: { type: string }
+        capabilities:
+          type: object
+          required: [search, apparatus, seal, psalm_numbering, testaments]
+          additionalProperties: false
+          properties:
+            search: { type: boolean }
+            apparatus: { type: boolean }
+            seal:
+              type: object
+              required: [proofs, signed]
+              additionalProperties: false
+              properties:
+                proofs:
+                  type: boolean
+                  description: Whether `/proof` can prove this edition's verses.
+                signed:
+                  type: boolean
+                  description: >
+                    Whether a publisher signature is present. Says nothing about
+                    whether it verifies — ask `/seal` for that.
+            psalm_numbering:
+              type: array
+              items: { type: string }
+            testaments:
+              type: array
+              items: { type: string, enum: [OT, NT] }
+
+    ApparatusNote:
+      type: object
+      required: [id, book, chapter, verse, index, lemma, readings, range, raw]
+      additionalProperties: false
+      properties:
+        id: { type: string, example: "JUD.1.5!1" }
+        book: { type: string }
+        chapter: { type: integer }
+        verse: { type: integer }
+        index: { type: integer }
+        lemma: { type: string }
+        readings:
+          type: array
+          items: { type: string }
+        range: { type: [string, "null"] }
+        raw:
+          type: string
+          description: The note exactly as the source prints it; `lemma` and `readings` are a best-effort split of it.
+
+    ChapterProof:
+      type: object
+      required: [key, leaf_count, position, path]
+      additionalProperties: false
+      properties:
+        key: { type: string, example: PSA.23 }
+        leaf_count: { type: integer, description: Leaves in this chapter's tree. }
+        position: { type: integer, description: This chapter's index among the edition's chapters. }
+        path:
+          type: array
+          items: { type: string }
+          description: Audit path from this chapter's node to the edition root, leaf-to-root, hex.
+
+    LeafProof:
+      type: object
+      required: [kind, id, text, note, chapter, leaf_index, path]
+      additionalProperties: false
+      properties:
+        kind: { type: string, enum: [verse, title, subscription] }
+        id:
+          type: string
+          description: "`BOOK.C.V`, `BOOK.C.title` or `BOOK.C.subscription`."
+        text: { type: string }
+        note: { type: [string, "null"] }
+        chapter: { type: string, description: A key into the bundle's `chapters`. }
+        leaf_index: { type: integer }
+        path:
+          type: array
+          items: { type: string }
+          description: Audit path from this leaf to its chapter's root, leaf-to-root, hex.

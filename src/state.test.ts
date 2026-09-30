@@ -28,6 +28,7 @@ import { REVISION_ID, GENERATION_ID } from "./data/asv/meta.ts";
 import { chapterCount } from "./parser.ts";
 import { verseAt } from "./corpus.ts";
 import { greekVerseCount, numberedVerses } from "./psalms.ts";
+import { sealDataOf } from "./seal-serve.ts";
 
 const TOTAL_VERSES = totalVersesOf("asv");
 
@@ -92,6 +93,14 @@ describe("docs/STATE.md matches the code it describes", () => {
   test("GENERATION_ID prefix", () => {
     expect(GENERATION_ID.startsWith(claimed("GENERATION_ID").replace(/…$/, ""))).toBe(true);
   });
+
+  // The text root is what a publisher signs, so a stale value here is the same
+  // kind of error as a stale identifier.
+  for (const [label, id] of [["ASV", "asv"], ["DRA", "dra"], ["SBLGNT", "sblgnt"]] as const) {
+    test(`${label} TEXT_ROOT prefix`, () => {
+      expect(sealDataOf(id).TEXT_ROOT.startsWith(claimed(`${label} TEXT_ROOT`).replace(/…$/, ""))).toBe(true);
+    });
+  }
 });
 
 /**

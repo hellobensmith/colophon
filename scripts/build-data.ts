@@ -528,6 +528,18 @@ async function main(): Promise<void> {
     `${canonicalJson({ ...manifest, generationId })}\n`,
   );
 
+  // The seal commits to the text just written, so it is recomputed here rather
+  // than left as a step someone must remember. A separate process, because the
+  // generator reads the corpus through src/corpus.ts, which this process
+  // imported before the files above were rewritten.
+  console.log("Sealing…");
+  const sealed = Bun.spawnSync(["bun", "scripts/seal.ts", "build", EDITION.id], {
+    cwd: new URL("..", import.meta.url).pathname,
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+  if (sealed.exitCode !== 0) throw new Error("Computing the seal failed; nothing published is consistent until it succeeds.");
+
   // The lossy inventory: what the parser dropped, and how much of it.
   const lossy = Object.fromEntries(
     [...doc.ledger.dropped].sort(([a], [b]) => (a < b ? -1 : 1)),

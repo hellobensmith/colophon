@@ -28,3 +28,6 @@ jobs:
         run: bun run typecheck
       - if: always()
         run: bun test
+      # The verifier on a runtime that shares nothing with the server.
+      - if: always()
+        run: node verify/selftest.mjs
