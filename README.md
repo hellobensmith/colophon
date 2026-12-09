@@ -3,10 +3,10 @@
 A Scripture API you can call today, and a reference implementation you can run
 with your own text tomorrow.
 
-The live instance serves the complete American Standard Version (1901): natural
--language reference parsing, ranked full-text search, and book metadata for the
-Protestant, Catholic and Orthodox Greek canons. No key, no account, no rate-limit
-tier, CORS open to everyone.
+Colophon serves the American Standard Version (ASV), the Douay-Rheims (DRA),
+and the SBL Greek New Testament (SBLGNT). Passages use each edition's printed
+verse numbers. Both English editions support ranked search, and the SBLGNT
+includes a critical apparatus. The public API accepts requests without a key.
 
 ```bash
 curl 'https://colophon.hellobensmith.workers.dev/passages?ref=Psalm+23'
@@ -26,7 +26,9 @@ from what. That is the commitment: every response carries an edition, a revision
 and a generation identifier, so you always know exactly which text you are
 holding.
 
-The ASV is public domain. So is this data. Nothing here costs money to run.
+The ASV and DRA are public domain. The SBL Greek New Testament, edited by
+Michael W. Holmes, © 2010 Society of Biblical Literature and Logos Bible Software,
+is distributed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 **Working on this?** `docs/STATE.md` carries the current phase, the decisions
 already settled and why, and the facts that were costly to establish.
@@ -40,16 +42,17 @@ table, not the judge of it.
 
 ## How it works
 
-The whole Bible — 31,102 verses — is compiled into the Worker itself. A request
+All three editions are compiled into the Worker itself. A request
 never touches a database, a cache, or the network. Verse lookup is a string
 slice; search runs BM25 over an inverted index built at compile time.
 
-Measured on the deployed Worker rather than a laptop, and re-measured by
-`bun run check:platform` so these numbers cannot quietly go stale:
+Bundle size was measured on the three-edition deployment in September 2026.
+CPU and startup measurements come from the earlier two-edition build.
+`bun run check:platform` measures the deployed Worker.
 
 | | Measured | Limit |
 | --- | --- | --- |
-| Bundle | 4.05 MB gzip (two translations) | 10 MB on this account's plan; 3 MB on the free plan |
+| Bundle | 4.89 MB gzip (three editions) | 10 MB on this account's plan; 3 MB on the free plan |
 | CPU per request | 9–39 ms median, 47–112 ms worst | none enforced on this plan; 10 ms on the free plan |
 | Worker startup | ~19 ms | 1,000 ms |
 | Requests | — | 100,000/day on the free plan |
@@ -57,7 +60,7 @@ Measured on the deployed Worker rather than a laptop, and re-measured by
 The CPU figures move between runs because requests land across many isolates and
 each new one pays a posting-cache warm; a long phrase search is the expensive
 shape. A deployment of this on the free plan would exceed the 10 ms CPU limit on
-those searches, and the bundle would still fit.
+those searches.
 
 The peak is the first search an isolate serves, which pays to decode the
 postings it touches. Everything after that runs in 0–4 ms.
@@ -72,9 +75,6 @@ returned the new answer. Verse data is therefore cached for a day rather than
 the year of `immutable` it used to claim, so a correction propagates on its own.
 Every response carries `x-generation-id`, so a caller can always tell which
 build its copy came from.
-
-A cache hit still counts against the free plan's 100,000 requests/day, so on
-that plan requests, not CPU, are the limit you would reach first.
 
 This is a deliberate trade. The text was fixed in 1901 and will never change, so
 there are no writes, no concurrency, and nothing to grow into. A database would
@@ -166,7 +166,9 @@ Every endpoint accepts `?translation=`, defaulting to `asv`.
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /health` | Liveness |
+| `GET /health` | Liveness and selected edition identity |
+| `GET /translations` | Edition catalog, licensing, and capabilities |
+| `GET /apparatus?translation=sblgnt&ref=` | Textual variants for a passage |
 | `GET /books?tradition=` | Books in canon order |
 | `GET /books/:id` | One book |
 | `GET /books/:id/chapters/:num` | A chapter in full |
@@ -224,7 +226,7 @@ Every response carries `x-generation-id` and `x-revision-id`, and `/health`
 reports both.
 
 They answer different questions. **`revision_id`** is what the text *is*,
-derived from the source archive alone — it moves only when eBible republishes.
+derived from the source bytes for the edition.
 **`generation_id`** is what was *published*, derived from the whole build
 manifest — it moves whenever anything published changes, including a metadata
 correction over identical text.
@@ -235,8 +237,19 @@ someone saved into the text. One identifier gets exactly one of those right.
 
 `src/data/<translation>/manifest.json` records what a generation is made of:
 source hash, artifact hashes, policy versions, and the corpus counts. Rebuilding
-from identical source reproduces the same `generation_id` byte for byte. Each
-edition keeps its own, because each is a separate published thing.
+from identical inputs reproduces the same `generation_id` in another checkout.
+Local sources are identified in the manifest by their SHA-256 digest.
+
+To rebuild the Greek text and apparatus together, point each option at its
+directory of per-book XML files.
+
+```bash
+bun run build:data --translation sblgnt --source .cache/sblgnt-xml --apparatus-source .cache/sblgntapp-xml
+```
+
+Omitting `--apparatus-source` reuses the embedded notes and checks their
+verse references against the rebuilt text. An apparatus correction changes the
+SBLGNT generation ID and preserves the text revision ID.
 
 ## The canons
 
@@ -374,15 +387,11 @@ provision, and nothing to configure — the data is in the bundle.
 
 ## Limitations
 
-**Two translations, on the paid plan.** The ASV and the Douay-Rheims are both
-embedded and searchable, each from its own index — `?translation=dra` works
-on every endpoint. Together they run about 4.05 MB gzip, comfortably under
-the 10 MB limit a paid Worker gets, but over the 3 MB a free account gets: this
-deployment needs the paid tier. A third translation is plumbing, not a wall —
-verse counts are per edition, and 32 of the 66 books the ASV and the
-Douay-Rheims share disagree about them — Esther and Daniel by whole chapters —
-so a verse coordinate is only ever meaningful paired with the translation it
-was resolved against.
+**Edition coverage.** Each edition has its own versification. The SBLGNT covers
+the New Testament and omits 15 verse numbers that the ASV retains as empty
+verses. For example, SBLGNT John 5 advances from verse 3 to verse 5. A direct
+request for verse 4 returns 404, while a range across it returns the printed
+verses in order.
 
 **Updating means redeploying, and then waiting.** Fine for a text fixed in 1901,
 but worth stating plainly: a deploy does not purge the cache in front of the

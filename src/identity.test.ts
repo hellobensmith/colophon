@@ -1,4 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { readdir } from "node:fs/promises";
+import asvManifest from "./data/asv/manifest.json";
+import draManifest from "./data/dra/manifest.json";
+import sblgntManifest from "./data/sblgnt/manifest.json";
+import { identityOf } from "./corpus.ts";
 import {
   canonicalJson,
   deriveGenerationId,
@@ -88,6 +94,30 @@ describe("the identity split", () => {
 });
 
 describe("the generated identity", () => {
+  for (const [edition, published] of Object.entries({
+    asv: asvManifest, dra: draManifest, sblgnt: sblgntManifest,
+  })) {
+    test(`${edition} identity covers every published data module`, async () => {
+      const { generationId, ...manifest } = published;
+      const directory = join(import.meta.dir, "data", edition);
+      const modules = (await readdir(directory)).filter((name) => name.endsWith(".ts"));
+      expect(new Set(manifest.artifacts.map((item) => item.name))).toEqual(new Set(modules));
+      for (const artifact of manifest.artifacts) {
+        let content = await Bun.file(join(directory, artifact.name)).text();
+        if (artifact.name === "meta.ts") {
+          // The generated identity header is prepended after the payload is hashed.
+          const payload = content.indexOf("// GENERATED", 1);
+          expect(payload).toBeGreaterThan(0);
+          content = content.slice(payload);
+        }
+        expect(await sha256(content)).toBe(artifact.sha256);
+        expect(new TextEncoder().encode(content).byteLength).toBe(artifact.byteLength);
+      }
+      expect(await deriveGenerationId(manifest)).toBe(generationId);
+      expect(identityOf(edition).generationId).toBe(generationId);
+    });
+  }
+
   test("both ids are full SHA-256 hex", () => {
     expect(REVISION_ID).toMatch(/^[0-9a-f]{64}$/);
     expect(GENERATION_ID).toMatch(/^[0-9a-f]{64}$/);

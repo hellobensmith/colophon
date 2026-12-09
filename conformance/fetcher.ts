@@ -12,9 +12,10 @@
  * it needed fixing.
  */
 
+import { join } from "node:path";
 import { mkdir } from "node:fs/promises";
 
-const CACHE_DIR = new URL("./.cache/", import.meta.url).pathname;
+const CACHE_DIR = join(import.meta.dir, ".cache");
 
 const USER_AGENT =
   "colophon-conformance/0.1 (+https://github.com/hellobensmith/colophon; " +
@@ -43,7 +44,7 @@ export interface RawResponse {
 async function cachePath(url: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(url));
   const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-  return `${CACHE_DIR}${hex}.json`;
+  return join(CACHE_DIR, `${hex}.json`);
 }
 
 async function readCache(url: string): Promise<RawResponse | null> {

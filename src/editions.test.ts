@@ -20,6 +20,43 @@ async function get(path: string): Promise<{ status: number; body: any }> {
 const passage = (ref: string, translation: string) =>
   get(`/passages?ref=${encodeURIComponent(ref)}&translation=${translation}`);
 
+describe("printed verse coordinates", () => {
+  test("SBLGNT John 5 skips verse 4 and ends at the printed verse 47", async () => {
+    expect((await passage("John 5:4", "sblgnt")).status).toBe(404);
+    const range = await passage("John 5:3-5", "sblgnt");
+    expect(range.body.verses.map((v: { id: string }) => v.id)).toEqual(["JHN.5.3", "JHN.5.5"]);
+    expect(range.body.verses[1].text).toStartWith("ἦν δέ τις ἄνθρωπος");
+    const chapter = await get("/books/JHN/chapters/5?translation=sblgnt");
+    expect(chapter.body.verses).toHaveLength(46);
+    const last = await passage("John 5:47", "sblgnt");
+    expect(last.body.verses[0].id).toBe("JHN.5.47");
+    expect(chapter.body.verses.at(-1).text).toBe(last.body.verses[0].text);
+  });
+
+  test("a range crosses both gaps in SBLGNT Mark 9", async () => {
+    const result = await passage("Mark 9:43-47", "sblgnt");
+    expect(result.body.verses.map((v: { verse: number }) => v.verse)).toEqual([43, 45, 47]);
+  });
+
+  test("DRA Psalm chapters report the unavailable Hebrew conversion", async () => {
+    const result = await get("/books/PSA/chapters/50?translation=dra");
+    expect(result.body.verses[0].hebrew_numbering).toBeNull();
+  });
+
+  test("Hebrew psalm titles occupy their requested position", async () => {
+    const result = await get("/passages?ref=Psalm+23:7-24:2,25:1&numbering=hebrew");
+    expect(result.body.verses.map((v: { id: string }) => v.id))
+      .toEqual(["PSA.23.6", "PSA.24.0", "PSA.24.1", "PSA.25.0"]);
+    expect((await get("/passages?ref=Psalm+23:2-1&numbering=hebrew")).status).toBe(400);
+  });
+
+  test("Greek psalm ranges check interior positions and coalesce split labels", async () => {
+    expect((await get("/passages?ref=Psalm+43:21-23&numbering=greek")).status).toBe(404);
+    const result = await get("/passages?ref=Psalm+52:1-3&numbering=greek");
+    expect(result.body.verses.map((v: { id: string }) => v.id)).toEqual(["PSA.53.1", "PSA.53.2"]);
+  });
+});
+
 describe("both editions are registered and embedded", () => {
   test("the registry serves three", () => {
     expect([...TRANSLATION_IDS].sort()).toEqual(["asv", "dra", "sblgnt"]);

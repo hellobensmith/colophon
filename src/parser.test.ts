@@ -129,6 +129,15 @@ describe("book resolution", () => {
 });
 
 describe("range and whole-unit references", () => {
+  test("bare numbers stay in chapter mode until a verse is specified", () => {
+    const result = parseReference("John 3-4,6");
+    expect(result.verseCount).toBe(36 + 54 + 71);
+    expect(result.segments[0]!.end).toMatchObject({ chapter: 4, verse: 54 });
+    expect(() => parseReference("John 4-3")).toThrow(/backwards/);
+    expect(parseReference("Jude 3-4").verseCount).toBe(2);
+    expect(parseReference("John 3:3-4,6").verseCount).toBe(3);
+  });
+
   test("a bare chapter selects the whole chapter", () => {
     const result = parseReference("Psalm 117");
     expect(result.verseCount).toBe(2);

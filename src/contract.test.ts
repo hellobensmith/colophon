@@ -29,12 +29,18 @@ describe("openapi.yaml describes the API that exists", () => {
 
   test("every documented path is a route that answers", async () => {
     const paths = [...SPEC.matchAll(/^ {2}(\/[A-Za-z0-9{}/_.-]*):$/gm)].map((m) => m[1]!);
-    expect(paths.length).toBeGreaterThan(4);
+    const jsonRoutes = app.routes
+      .filter(({ method, path }) => method === "GET" && path !== "/" && path !== "/openapi.yaml")
+      .map(({ path }) => path.replace(/:(\w+)/g, "{$1}"));
+    expect(new Set(paths)).toEqual(new Set(jsonRoutes));
     for (const path of paths) {
       // Fill path templates with values that exist, so a 404 means the route is
       // missing rather than the example being wrong.
       const probe = path.replace("{id}", "GEN").replace("{num}", "1");
-      const query = probe === "/passages" ? "?ref=John+3:16" : probe === "/search" ? "?q=shepherd" : "";
+      const queries: Record<string, string> = {
+        "/passages": "?ref=John+3:16", "/apparatus": "?ref=Jude+5&translation=sblgnt", "/search": "?q=shepherd",
+      };
+      const query = queries[probe] ?? "";
       const response = await app.fetch(new Request(`https://colophon.test${probe}${query}`));
       expect({ path, status: response.status }).toEqual({ path, status: 200 });
     }

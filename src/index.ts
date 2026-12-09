@@ -19,6 +19,8 @@ import {
 import {
   ParseError,
   parseReference,
+  printedVerse,
+  sequenceOf,
   chapterCount,
   verseCount,
   dataAvailabilityOf,
@@ -28,7 +30,6 @@ import {
   descriptiveTitle,
   subscription,
   verseAt,
-  verseByReference,
   totalVersesOf,
   identityOf,
   type CorpusVerse,
@@ -189,7 +190,8 @@ app.use("*", async (context, next) => {
  * Serializers
  * ------------------------------------------------------------------ */
 
-function hebrewNumbering(verse: CorpusVerse): number {
+function hebrewNumbering(verse: CorpusVerse): number | null {
+  if (verse.book === "PSA" && verse.translation !== DEFAULT_TRANSLATION) return null;
   return verse.book === "PSA" && TITLED_PSALM_SET.has(verse.chapter)
     ? verse.verse + 1
     : verse.verse;
@@ -384,10 +386,11 @@ app.get("/books/:id/chapters/:num", (context) => {
 
   const verses = [];
   const count = verseCount(id, chapter, translation.meta.id);
-  for (let number = 1; number <= count; number += 1) {
+  const first = sequenceOf(id, chapter, printedVerse(id, chapter, 1, translation.meta.id), translation.meta.id);
+  for (let ordinal = 0; ordinal < count; ordinal += 1) {
     const verse = attest(
       translation.meta.id,
-      verseByReference(id, chapter, number, translation.meta.id),
+      verseAt(first + ordinal, translation.meta.id),
     );
     verses.push({
       id: verse.id,
@@ -456,22 +459,16 @@ app.get("/passages", (context) => {
 
   const parsed = parseReference(reference, {
     numbering: numberingParam,
+    maxVerses: MAX_PASSAGE_VERSES,
     translation: translation.meta.id,
   });
 
-  if (parsed.verseCount > MAX_PASSAGE_VERSES) {
-    throw new HttpError(
-      413,
-      "payload_too_large",
-      `That reference covers ${parsed.verseCount} verses; the limit is ${MAX_PASSAGE_VERSES}. Request a smaller range.`,
-    );
-  }
-
   const verses = [];
-  if (parsed.includeTitle) {
-    const chapter = parsed.titleChapter ?? parsed.segments[0]?.start.chapter ?? 1;
-    const title = descriptiveTitle(parsed.book, chapter, translation.meta.id);
-    if (title !== null) {
+  for (const part of parsed.parts) {
+    if ("title" in part) {
+      const chapter = part.title;
+      const title = descriptiveTitle(parsed.book, chapter, translation.meta.id);
+      if (title === null) throw new Error(`Missing superscription for ${parsed.book} ${chapter}`);
       verses.push({
         id: `${parsed.book}.${chapter}.0`,
         book: parsed.book,
@@ -480,10 +477,9 @@ app.get("/passages", (context) => {
         text: title,
         note: null,
       });
+      continue;
     }
-  }
-  for (const segment of parsed.segments) {
-    for (let sequence = segment.start.sequence; sequence <= segment.end.sequence; sequence += 1) {
+    for (let sequence = part.start.sequence; sequence <= part.end.sequence; sequence += 1) {
       verses.push(
         serializePassageVerse(verseAt(sequence, translation.meta.id), translation.meta.id),
       );
@@ -533,15 +529,9 @@ app.get("/apparatus", (context) => {
     );
   }
 
-  const parsed = parseReference(reference, { numbering: "english", translation: translation.meta.id });
-  if (parsed.verseCount > MAX_PASSAGE_VERSES) {
-    throw new HttpError(
-      413,
-      "payload_too_large",
-      `That reference covers ${parsed.verseCount} verses; the limit is ${MAX_PASSAGE_VERSES}. Request a smaller range.`,
-    );
-  }
-
+  const parsed = parseReference(reference, {
+    numbering: "english", translation: translation.meta.id, maxVerses: MAX_PASSAGE_VERSES,
+  });
   const notes: {
     id: string;
     book: string;
@@ -679,17 +669,14 @@ function parseBounded(
  * Errors
  * ------------------------------------------------------------------ */
 
-app.notFound((context) =>
-  context.json(
-    {
-      error: "not_found",
-      detail:
-        "Unknown endpoint. Available: /openapi.yaml, /health, /translations, /books, " +
-        "/books/:id, /books/:id/chapters/:num, /passages, /search, /apparatus",
-    },
-    404,
-  ),
-);
+app.notFound((context) => {
+  context.header("Cache-Control", "no-store");
+  return context.json({
+    error: "not_found",
+    detail: "Unknown endpoint. Available: /openapi.yaml, /health, /translations, /books, " +
+      "/books/:id, /books/:id/chapters/:num, /passages, /search, /apparatus",
+  }, 404);
+});
 
 app.onError((error, context) => {
   // Every error path, not just 501: this platform's cache does not purge on
@@ -702,6 +689,7 @@ app.onError((error, context) => {
     return context.json({ error: error.code, detail: error.message }, error.status);
   }
   if (error instanceof ParseError) {
+    if (error.kind === "too_large") return context.json({ error: "payload_too_large", detail: error.message }, 413);
     // A well-formed reference to something that is not there is a 404, matching
     // what /books/:id and /books/:id/chapters/:num already return for the same
     // condition. Malformed or ambiguous input stays a 400.

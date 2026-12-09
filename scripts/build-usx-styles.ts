@@ -179,7 +179,7 @@ ${lines}
 export const USX_SCHEMA_VERSION = "${version}";
 `;
 
-await Bun.write(new URL("../src/usx-styles.ts", import.meta.url).pathname, out);
+await Bun.write(new URL("../src/usx-styles.ts", import.meta.url), out);
 console.log(`Classified ${entries.length} style values from USX ${version} -> src/usx-styles.ts`);
 
 const counts = new Map<string, number>();

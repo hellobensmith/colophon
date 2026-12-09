@@ -17,7 +17,7 @@ interface SchemaNode {
 
 const BASE = process.env["CONTRACT_BASE_URL"] ?? "http://127.0.0.1:8787";
 const spec = Bun.YAML.parse(
-  await Bun.file(new URL("../openapi.yaml", import.meta.url).pathname).text(),
+  await Bun.file(new URL("../openapi.yaml", import.meta.url)).text(),
 ) as Record<string, any>;
 
 const failures: string[] = [];
@@ -90,6 +90,10 @@ function check(path: string, rawSchema: SchemaNode | undefined, value: unknown):
 
 /** Successful responses, checked against the schema for that path. */
 const SUCCESSES: readonly (readonly [string, string])[] = [
+  ["/translations", "/translations"],
+  ["/apparatus?translation=sblgnt&ref=Jude+5", "/apparatus"],
+  ["/books/PSA/chapters/50?translation=dra", "/books/{id}/chapters/{num}"],
+  ["/books/JHN/chapters/5?translation=sblgnt", "/books/{id}/chapters/{num}"],
   ["/health", "/health"],
   ["/books", "/books"],
   ["/books?tradition=catholic", "/books"],
@@ -160,6 +164,8 @@ const ERRORS: readonly (readonly [string, number])[] = [
   ["/search?q=love&translation=kjv", 404],
   ["/books?translation=nonsense", 404],
   ["/nope", 404],
+  ["/apparatus?ref=John+5:4&translation=sblgnt", 404],
+  ["/apparatus?ref=Jude+5", 501],
   // 501: a real capability gap, not an error in the request. Previously
   // unexercised by this suite even though both paths already existed —
   // `not_implemented` wasn't even in the spec's error enum until SBLGNT

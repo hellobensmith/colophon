@@ -34,6 +34,99 @@ servers:
   - url: https://colophon.hellobensmith.workers.dev
 
 paths:
+  /translations:
+    get:
+      summary: List editions and their supported operations
+      responses:
+        "200":
+          description: Registered editions in display order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [default, translations]
+                additionalProperties: false
+                properties:
+                  default: { type: string }
+                  translations:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, language, license, year, source, capabilities]
+                      additionalProperties: false
+                      properties:
+                        id: { $ref: "#/components/schemas/Translation/properties/id" }
+                        name: { type: string }
+                        language: { type: string }
+                        license: { type: string }
+                        year: { type: integer }
+                        attribution: { type: string }
+                        license_url: { type: string }
+                        source: { $ref: "#/components/schemas/Source" }
+                        capabilities:
+                          type: object
+                          required: [search, apparatus, psalm_numbering, testaments]
+                          additionalProperties: false
+                          properties:
+                            search: { type: boolean }
+                            apparatus: { type: boolean }
+                            psalm_numbering: { type: array, items: { type: string, enum: [hebrew, greek] } }
+                            testaments: { type: array, items: { type: string, enum: [OT, NT] } }
+
+  /apparatus:
+    get:
+      summary: Read textual variants for a passage
+      description: The SBLGNT apparatus compares printed editions. Each note retains its original wording.
+      parameters:
+        - name: translation
+          in: query
+          description: Select sblgnt for the critical apparatus.
+          schema: { type: string, default: asv, example: sblgnt }
+        - name: ref
+          in: query
+          required: true
+          schema: { type: string, maxLength: 512, example: "Jude 1:5" }
+      responses:
+        "200":
+          description: Apparatus notes in passage order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reference, translation, notes]
+                additionalProperties: false
+                properties:
+                  reference: { type: string }
+                  translation: { $ref: "#/components/schemas/Translation" }
+                  notes:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, book, chapter, verse, index, lemma, readings, range, raw]
+                      additionalProperties: false
+                      properties:
+                        id: { type: string }
+                        book: { type: string }
+                        chapter: { type: integer }
+                        verse: { type: integer }
+                        index: { type: integer, minimum: 1 }
+                        lemma: { type: string }
+                        readings: { type: array, items: { type: string } }
+                        range: { type: [string, "null"] }
+                        raw: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413":
+          description: The request exceeds 500 verses or 2,000 notes.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "501":
+          description: The selected edition has no embedded apparatus.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
   /health:
     get:
       summary: Service health
@@ -74,14 +167,7 @@ paths:
                   translation:
                     $ref: "#/components/schemas/Translation"
                   source:
-                    type: object
-                    required: [name, url, format]
-                    additionalProperties: false
-                    description: Where the text came from, so provenance travels with it.
-                    properties:
-                      name: { type: string }
-                      url: { type: string }
-                      format: { type: string }
+                    $ref: "#/components/schemas/Source"
                   timestamp: { type: string, format: date-time }
 
   /books:
@@ -282,10 +368,7 @@ paths:
       responses:
         "501":
           description: |
-            Psalm numbering conversion is defined per edition. An edition that
-            already prints the requested division cannot be converted onto it,
-            and the request is refused rather than answered from another
-            edition offsets.
+            The selected edition does not support the requested Psalm numbering scheme.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -332,7 +415,7 @@ paths:
     get:
       summary: Ranked full-text search
       description: |
-        BM25 ranking over an inverted index of all 31,102 verses.
+        BM25 ranking over the selected edition’s inverted index.
 
         A verse must contain **every** term to match, so `total` is the number of
         verses containing all of them — not the number containing any.
@@ -428,6 +511,16 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
 
   schemas:
+    Source:
+      type: object
+      required: [name, url, format]
+      additionalProperties: false
+      description: Where the text came from, so provenance travels with it.
+      properties:
+        name: { type: string }
+        url: { type: string }
+        format: { type: string }
+
     Error:
       type: object
       required: [error, detail]
@@ -472,7 +565,7 @@ components:
         is_deuterocanon: { type: boolean }
         chapters_count:
           type: integer
-          description: Zero for deuterocanonical books, which carry no text here.
+          description: Zero when the selected edition has no text for this book.
         author:
           type: string
           description: >
@@ -505,10 +598,11 @@ components:
         number: { type: integer }
         text: { type: string }
         hebrew_numbering:
-          type: integer
+          type: [integer, "null"]
           description: >
             The verse's number in Hebrew reckoning. Differs from `number` only
-            on the 116 Psalms carrying a superscription.
+            on the 116 ASV Psalms carrying a superscription. Null for Psalms
+            in editions without a Hebrew numbering conversion.
         note:
           type: [string, "null"]
           description: >

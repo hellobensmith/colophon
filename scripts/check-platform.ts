@@ -21,7 +21,7 @@
  * account, which the other checks do not.
  */
 
-export {};
+import { probeBundleLimit } from "./probe-bundle-limit.ts";
 
 const BASE = process.env["PLATFORM_BASE_URL"] ?? "https://colophon.hellobensmith.workers.dev";
 const PROBE_LIMIT = process.argv.includes("--probe-limit");
@@ -94,7 +94,7 @@ async function run(command: readonly string[]): Promise<{ code: number; out: str
 
 const dryRun = await run(["wrangler", "deploy", "--dry-run"]);
 const sizeMatch = dryRun.out.match(/gzip:\s*([\d.]+)\s*KiB/);
-if (sizeMatch === null) {
+if (dryRun.code !== 0 || sizeMatch === null) {
   report(false, "bundle size", `could not parse wrangler output (exit ${dryRun.code})`);
 } else {
   const mb = Number(sizeMatch[1]) / 1024;
@@ -121,8 +121,10 @@ if (sizeMatch === null) {
  * from 1 Worker invocation to 8. Assert the key is present, and let the
  * invocation count below prove it is working.
  */
-const config = await Bun.file(new URL("../wrangler.toml", import.meta.url).pathname).text();
-const cacheEnabled = /\[cache\][\s\S]*?enabled\s*=\s*true/.test(config);
+const config = await Bun.file(new URL("../wrangler.toml", import.meta.url)).text();
+const settings = Bun.TOML.parse(config);
+const cache = "cache" in settings ? settings.cache : undefined;
+const cacheEnabled = typeof cache === "object" && cache !== null && "enabled" in cache && cache.enabled === true;
 report(
   cacheEnabled,
   "wrangler [cache] block",
@@ -344,37 +346,12 @@ if (!attached) {
 // ---------------------------------------------------------------------------
 
 if (PROBE_LIMIT) {
-  const directory = `${process.env["TMPDIR"] ?? "/tmp"}/colophon-limit-probe`;
-  const name = "colophon-limit-probe";
-  // Sized just under the claimed limit: if this deploys, the limit is at least
-  // this, which is the only direction that matters.
-  const targetMb = CLAIMS.bundleLimitMb - 1;
-  const bytes = new Uint8Array(Math.floor(targetMb * 1024 * 1024 * 0.75));
-  crypto.getRandomValues(bytes);
-  const padding = Buffer.from(bytes).toString("base64");
-
-  await Bun.write(`${directory}/pad.ts`, `export const PAD: string = ${JSON.stringify(padding)};\n`);
-  await Bun.write(
-    `${directory}/index.ts`,
-    'import { PAD } from "./pad.ts";\nexport default { fetch: () => new Response(String(PAD.length)) };\n',
-  );
-  await Bun.write(
-    `${directory}/wrangler.toml`,
-    `name = "${name}"\nmain = "index.ts"\ncompatibility_date = "2026-09-02"\n`,
-  );
-
-  const deployed = await run(["wrangler", "deploy", "--cwd", directory]);
-  const probeSize = deployed.out.match(/gzip:\s*([\d.]+)\s*KiB/);
-  const probeMb = probeSize ? Number(probeSize[1]) / 1024 : 0;
-  report(
-    deployed.code === 0,
-    "bundle limit probe",
-    deployed.code === 0
-      ? `${probeMb.toFixed(2)} MB gzip accepted, so the limit is at least that`
-      : `rejected at ${probeMb.toFixed(2)} MB gzip — the ${CLAIMS.bundleLimitMb} MB claim is wrong`,
-  );
-  const deleted = await run(["wrangler", "delete", "--name", name, "--force"]);
-  report(deleted.code === 0, "probe cleanup", deleted.code === 0 ? `deleted ${name}` : `LEFT BEHIND: ${name}`);
+  try {
+    const measured = await probeBundleLimit(CLAIMS.bundleLimitMb - 1, run);
+    report(true, "bundle limit probe", `${measured.toFixed(2)} MiB gzip accepted`);
+  } catch (error) {
+    report(false, "bundle limit probe", error instanceof Error ? error.message : String(error));
+  }
 } else {
   notes.push("Bundle limit not probed. Re-run with --probe-limit to verify it.");
 }

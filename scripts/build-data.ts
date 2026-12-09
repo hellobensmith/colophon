@@ -19,7 +19,11 @@
  * the expectation set this edition declares in scripts/editions.ts.
  */
 
+import { buildApparatusModule, validateApparatusReferences } from "./build-sblgnt-apparatus.ts";
 import { createHash } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { parseSource } from "../src/ingest.ts";
 import type { ScriptureDocument } from "../src/document.ts";
@@ -28,13 +32,12 @@ import {
   archiveMember,
   archiveUrl,
   resolveEdition,
-  type BuildEdition,
 } from "./editions.ts";
 import { EDITION_ORDER } from "../src/canon.ts";
 import { buildFamilies } from "../src/morphology.ts";
 import { tokenize } from "../src/tokenize.ts";
 import { downloadWithResume, expectedSize, DownloadError } from "./download.ts";
-import { readLocal, sourceOverride, type SourceDocument } from "./sources.ts";
+import { dataBuildOptions, readLocal, type SourceDocument } from "./sources.ts";
 import {
   CANONICAL_METADATA_VERSION,
   NORMALIZATION_POLICY_VERSION,
@@ -53,41 +56,30 @@ import {
  * than from a constant, so a second text is an entry in scripts/editions.ts
  * instead of an edit here.
  */
-const EDITION: BuildEdition = (() => {
-  const index = process.argv.indexOf("--translation");
-  try {
-    return resolveEdition(index === -1 ? undefined : process.argv[index + 1]);
-  } catch (error) {
-    // Resolution happens at module load, before the handler around main(), so
-    // an unknown id would otherwise surface as a stack trace rather than the
-    // sentence naming what this build can produce.
-    console.error(`\n${(error as Error).message}`);
-    process.exit(1);
-  }
-})();
-
-/** Report what the source contains without asserting or writing anything. */
-const REPORT_ONLY = process.argv.includes("--report");
-
-/**
- * A path handed over by whoever holds the text, instead of a public archive.
- * This is the case the project exists for: a publisher whose edition no
- * aggregator may serve has nothing to point a URL at.
- */
-const LOCAL_SOURCE = sourceOverride(process.argv);
+const values = dataBuildOptions(process.argv.slice(2));
+const EDITION = resolveEdition(values.translation);
+const LOCAL_SOURCE = values.source;
+const REPORT_ONLY = values.report;
+const apparatusSource = values["apparatus-source"];
+if (EDITION.id === "sblgnt" && LOCAL_SOURCE === undefined) {
+  throw new Error("The SBLGNT build needs --source pointing to the Greek text files");
+}
+if (apparatusSource !== undefined && EDITION.id !== "sblgnt") {
+  throw new Error("--apparatus-source applies to the sblgnt edition");
+}
 
 const SOURCE_URL = archiveUrl(EDITION);
-const CACHE_DIR = new URL("../.cache/", import.meta.url).pathname;
-const ZIP_PATH = `${CACHE_DIR}${EDITION.sourceId}_usfx.zip`;
-const XML_PATH = `${CACHE_DIR}${archiveMember(EDITION)}`;
-const DATA_DIR = new URL(`../src/data/${EDITION.id}/`, import.meta.url).pathname;
+const CACHE_DIR = join(import.meta.dir, "../.cache");
+const ZIP_PATH = join(CACHE_DIR, `${EDITION.sourceId}_usfx.zip`);
+const XML_PATH = join(CACHE_DIR, archiveMember(EDITION));
+const DATA_DIR = join(import.meta.dir, "../src/data", EDITION.id);
 
-async function download(): Promise<void> {
+async function download(): Promise<Uint8Array> {
   const existing = Bun.file(ZIP_PATH);
   const expected = await expectedSize(SOURCE_URL, fetch);
   if ((await existing.exists()) && existing.size === expected) {
     console.log(`  cached  ${expected.toLocaleString()} bytes`);
-    return;
+    return new Uint8Array(await existing.arrayBuffer());
   }
   const bytes = await downloadWithResume(SOURCE_URL, {
     onProgress: (received, total, attempt) => {
@@ -95,6 +87,7 @@ async function download(): Promise<void> {
     },
   });
   await Bun.write(ZIP_PATH, bytes);
+  return bytes;
 }
 
 /**
@@ -114,28 +107,26 @@ async function loadSource(): Promise<SourceDocument> {
   }
 
   console.log("Downloading USFX…");
-  await download();
+  const bytes = await download();
   console.log("Extracting…");
-  const xml = await extract();
-  return {
-    text: xml,
-    origin: SOURCE_URL,
-    bytes: new Uint8Array(await Bun.file(ZIP_PATH).arrayBuffer()),
-  };
-}
-
-async function extract(): Promise<string> {
-  const cached = Bun.file(XML_PATH);
-  if (!(await cached.exists())) {
-    const unzip = Bun.spawn(["unzip", "-o", "-q", ZIP_PATH, archiveMember(EDITION), "-d", CACHE_DIR], {
-      stderr: "pipe",
+  // Extract the same snapshot that supplies the revision hash. A cached XML
+  // may describe a previous release even when the ZIP has been refreshed.
+  const directory = await mkdtemp(join(tmpdir(), "colophon-source-"));
+  try {
+    const snapshot = join(directory, "source.zip");
+    await Bun.write(snapshot, bytes);
+    const unzip = Bun.spawn(["unzip", "-p", snapshot, archiveMember(EDITION)], {
+      stdout: "pipe", stderr: "pipe",
     });
-    const code = await unzip.exited;
-    if (code !== 0) {
-      throw new Error(`unzip failed with code ${code}: ${await new Response(unzip.stderr).text()}`);
-    }
+    const [xml, error, code] = await Promise.all([
+      new Response(unzip.stdout).arrayBuffer(), new Response(unzip.stderr).text(), unzip.exited,
+    ]);
+    if (code !== 0) throw new Error(`unzip failed with code ${code}: ${error}`);
+    await Bun.write(XML_PATH, xml);
+    return { text: new TextDecoder().decode(xml), origin: SOURCE_URL, bytes };
+  } finally {
+    await rm(directory, { recursive: true, force: true });
   }
-  return await Bun.file(XML_PATH).text();
 }
 
 /** Base36 delta encoding keeps the numeric payloads compact in the bundle. */
@@ -266,7 +257,12 @@ export const EDITION_ID = ${JSON.stringify(manifest.editionId)};
 
 function buildMetaModule(doc: ScriptureDocument): string {
   const verseCounts = new Map<string, number[]>();
+  const numbersByChapter = new Map<string, number[]>();
   for (const verse of doc.verses) {
+    const key = `${verse.book}.${verse.chapter}`;
+    const numbers = numbersByChapter.get(key) ?? [];
+    numbers.push(verse.verse);
+    numbersByChapter.set(key, numbers);
     let chapters = verseCounts.get(verse.book);
     if (chapters === undefined) {
       chapters = [];
@@ -274,6 +270,14 @@ function buildMetaModule(doc: ScriptureDocument): string {
     }
     chapters[verse.chapter - 1] = (chapters[verse.chapter - 1] ?? 0) + 1;
   }
+
+  const sparseChapters = Object.fromEntries(
+    [...numbersByChapter].filter(([, numbers]) => numbers.some((number, i) => number !== i + 1)),
+  );
+  const sparseLiteral = Object.keys(sparseChapters).length === 0 ? "" : `
+/** Printed verse numbers in chapters with gaps, in text storage order. */
+export const SPARSE_CHAPTERS: Readonly<Record<string, readonly number[]>> = ${JSON.stringify(sparseChapters)};
+`;
 
   const countsLiteral = EDITION_ORDER[EDITION.id].map((bookId) => {
     const chapters = verseCounts.get(bookId);
@@ -309,7 +313,7 @@ export const DATA_VERSION = ${JSON.stringify(fingerprint(doc))};
 export const VERSE_COUNTS: Readonly<Record<string, readonly number[]>> = {
 ${countsLiteral}
 };
-
+${sparseLiteral}
 /** Superscriptions printed above a chapter, keyed by "BOOK.CHAPTER". */
 export const TITLES: Readonly<Record<string, string>> = {
 ${titlesLiteral}
@@ -469,20 +473,31 @@ async function main(): Promise<void> {
   // Hashing the emitted meta.ts would be circular, since that file carries the
   // generation id the hash is meant to produce.
   console.log("Deriving identity…");
+  const sourceHash = await sha256(source.bytes);
   const sourceArchive = {
-    url: source.origin,
-    sha256: await sha256(source.bytes),
+    url: LOCAL_SOURCE === undefined ? source.origin : `urn:sha256:${sourceHash}`,
+    sha256: sourceHash,
     byteLength: source.bytes.byteLength,
   };
   const revisionId = deriveRevisionId(sourceArchive);
 
-  const artifacts: ArtifactRecord[] = [];
-  for (const [name, content] of [
+  const modules = new Map<string, string>([
     ["text.ts", textModule],
     ["search-index.ts", indexModule],
     ["families.ts", familiesModule],
     ["meta.ts", metaBody],
-  ] as const) {
+  ]);
+  if (EDITION.id === "sblgnt") {
+    if (apparatusSource !== undefined) {
+      modules.set("apparatus.ts", await buildApparatusModule(apparatusSource, doc));
+    } else {
+      const { APPARATUS } = await import("../src/data/sblgnt/apparatus.ts");
+      validateApparatusReferences(Object.keys(APPARATUS), doc);
+      modules.set("apparatus.ts", await Bun.file(join(DATA_DIR, "apparatus.ts")).text());
+    }
+  }
+  const artifacts: ArtifactRecord[] = [];
+  for (const [name, content] of modules) {
     artifacts.push({
       name,
       sha256: await sha256(content),
@@ -512,10 +527,10 @@ async function main(): Promise<void> {
   console.log(`  generation ${generationId.slice(0, 16)}…`);
 
   console.log("Emitting data modules…");
-  await Bun.write(`${DATA_DIR}text.ts`, textModule);
-  await Bun.write(`${DATA_DIR}search-index.ts`, indexModule);
-  await Bun.write(`${DATA_DIR}families.ts`, familiesModule);
-  await Bun.write(`${DATA_DIR}meta.ts`, buildIdentityBlock(manifest, generationId) + metaBody);
+  modules.set("meta.ts", buildIdentityBlock(manifest, generationId) + metaBody);
+  for (const [name, content] of modules) {
+    await Bun.write(join(DATA_DIR, name), content);
+  }
 
   // The manifest is committed so a reader can see what a generation is made of
   // without rebuilding it, and so a drift in identity is visible in a diff.
@@ -524,7 +539,7 @@ async function main(): Promise<void> {
   // replaced the first edition’s record with its own — the artifacts were
   // already safe under src/data/<id>/, but their manifest was not.
   await Bun.write(
-    `${DATA_DIR}manifest.json`,
+    join(DATA_DIR, "manifest.json"),
     `${canonicalJson({ ...manifest, generationId })}\n`,
   );
 
@@ -537,8 +552,8 @@ async function main(): Promise<void> {
     console.log(`  <${element}>`.padEnd(20) + String(count).padStart(8));
   }
 
-  for (const name of ["text.ts", "search-index.ts", "meta.ts", "families.ts"]) {
-    const file = Bun.file(`${DATA_DIR}${name}`);
+  for (const name of modules.keys()) {
+    const file = Bun.file(join(DATA_DIR, name));
     console.log(`  src/data/${EDITION.id}/${name.padEnd(16)} ${(file.size / 1024 / 1024).toFixed(2)} MB`);
   }
 }

@@ -206,10 +206,9 @@ for (const [verdict, count] of [...counts].sort((a, b) => b[1] - a[1])) {
 }
 lines.push("");
 
-const here = new URL(".", import.meta.url).pathname;
-await Bun.write(`${here}report.md`, `${lines.join("\n")}\n`);
+await Bun.write(new URL("./report.md", import.meta.url), `${lines.join("\n")}\n`);
 await Bun.write(
-  `${here}results.json`,
+  new URL("./results.json", import.meta.url),
   `${JSON.stringify({ base: ourBase, adapters: adapters.map((a) => a.id), cells }, null, 2)}\n`,
 );
 

@@ -10,7 +10,7 @@ import { describe, expect, test, beforeAll, afterAll } from "bun:test";
 import { mkdtemp, rm, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { readLocal, sourceOverride } from "./sources.ts";
+import { dataBuildOptions, readLocal } from "./sources.ts";
 
 let dir = "";
 
@@ -78,18 +78,20 @@ describe("it refuses rather than guessing", () => {
     await expect(readLocal(empty)).rejects.toThrow(/no \.usx, \.usfm/);
   });
 
-  test("--source with no path is an error, not a silent default", () => {
-    expect(() => sourceOverride(["build", "--source"])).toThrow(/needs a path/);
-    expect(() => sourceOverride(["build", "--source", "--report"])).toThrow(/needs a path/);
+  test("invalid build options fail before the default edition can be selected", () => {
+    for (const args of [["--source"], ["--source", "--report"], ["--source="], ["--translation"], ["--translaton", "dra"]]) {
+      expect(() => dataBuildOptions(args)).toThrow();
+    }
   });
 });
 
-describe("--source is opt-in", () => {
-  test("absent means the edition's registered archive is used", () => {
-    expect(sourceOverride(["build", "--translation", "dra"])).toBeUndefined();
+describe("build inputs", () => {
+  test("absent source selects the registered archive", () => {
+    expect(dataBuildOptions(["--translation", "dra"]).source).toBeUndefined();
   });
 
-  test("present, it is returned verbatim", () => {
-    expect(sourceOverride(["build", "--source", "./csb-usx/"])).toBe("./csb-usx/");
+  test("independent text and apparatus paths are preserved", () => {
+    const args = ["--source", "./text/", "--apparatus-source", "./notes/"];
+    expect(dataBuildOptions(args)).toMatchObject({ source: "./text/", "apparatus-source": "./notes/" });
   });
 });

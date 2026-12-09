@@ -14,6 +14,7 @@
 import { existsSync, statSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
+import { parseArgs } from "node:util";
 
 export type Source =
   | {
@@ -36,7 +37,7 @@ export type Source =
 export interface SourceDocument {
   /** The source text to parse — USFX, USX, or USFM, per `detectFormat()`. */
   readonly text: string;
-  /** Human-readable provenance, for the build log and the manifest. */
+  /** Human-readable location for the build log. */
   readonly origin: string;
   /** Bytes the identity is derived from — the archive, or the files as read. */
   readonly bytes: Uint8Array;
@@ -67,7 +68,7 @@ export async function readLocal(target: string): Promise<SourceDocument> {
   if (statSync(resolved).isFile()) {
     const bytes = new Uint8Array(await Bun.file(resolved).arrayBuffer());
     return {
-      text: await Bun.file(resolved).text(),
+      text: new TextDecoder().decode(bytes),
       origin: resolved,
       bytes,
     };
@@ -89,8 +90,9 @@ export async function readLocal(target: string): Promise<SourceDocument> {
   const chunks: Uint8Array[] = [];
   for (const entry of entries) {
     const file = Bun.file(path.join(resolved, entry));
-    parts.push(await file.text());
-    chunks.push(new Uint8Array(await file.arrayBuffer()));
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    parts.push(new TextDecoder().decode(bytes));
+    chunks.push(bytes);
   }
 
   let total = 0;
@@ -109,18 +111,19 @@ export async function readLocal(target: string): Promise<SourceDocument> {
   };
 }
 
-/**
- * Parses `--source <path>` out of the argument list.
- *
- * Absent means the edition's registered archive is used, which keeps every
- * existing invocation working unchanged.
- */
-export function sourceOverride(argv: readonly string[]): string | undefined {
-  const index = argv.indexOf("--source");
-  if (index === -1) return undefined;
-  const value = argv[index + 1];
-  if (value === undefined || value.startsWith("--")) {
-    throw new Error("--source needs a path, for example --source ./csb-usx/");
+/** Validate the complete build command before choosing an edition or opening a source. */
+export function dataBuildOptions(args: string[]) {
+  const { values } = parseArgs({
+    args,
+    options: {
+      translation: { type: "string" },
+      source: { type: "string" },
+      "apparatus-source": { type: "string" },
+      report: { type: "boolean", default: false },
+    },
+  });
+  for (const [name, value] of Object.entries(values)) {
+    if (value === "") throw new Error(`--${name} needs a value`);
   }
-  return value;
+  return values;
 }

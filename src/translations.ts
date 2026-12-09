@@ -28,9 +28,9 @@
  */
 
 import { EDITION_ORDER } from "./canon.ts";
-import { VERSE_COUNTS as ASV_VERSE_COUNTS } from "./data/asv/meta.ts";
-import { VERSE_COUNTS as DRA_VERSE_COUNTS } from "./data/dra/meta.ts";
-import { VERSE_COUNTS as SBLGNT_VERSE_COUNTS } from "./data/sblgnt/meta.ts";
+import * as asvMetadata from "./data/asv/meta.ts";
+import * as draMetadata from "./data/dra/meta.ts";
+import * as sblgntMetadata from "./data/sblgnt/meta.ts";
 import { buildVersification, type Versification } from "./versification.ts";
 
 export const DEFAULT_TRANSLATION = "asv";
@@ -83,6 +83,7 @@ export interface Translation {
    * are not shared — see the note on versification above.
    */
   readonly verseCounts: Readonly<Record<string, readonly number[]>>;
+  readonly sparseChapters: Readonly<Record<string, readonly number[]>>;
   readonly order: readonly string[];
   /**
    * Psalm numbering schemes this edition can be addressed in, beyond the one
@@ -102,6 +103,14 @@ export interface Translation {
   readonly psalmSchemes: readonly string[];
 }
 
+/** Dense editions need only counts. Sparse chapters also carry their printed labels. */
+function verseTables(meta: {
+  VERSE_COUNTS: Translation["verseCounts"];
+  SPARSE_CHAPTERS?: Translation["sparseChapters"];
+}) {
+  return { verseCounts: meta.VERSE_COUNTS, sparseChapters: meta.SPARSE_CHAPTERS ?? {} };
+}
+
 const ASV: Translation = {
   meta: {
     id: "asv",
@@ -116,7 +125,7 @@ const ASV: Translation = {
     format: "USFX",
   },
   editionId: "asv",
-  verseCounts: ASV_VERSE_COUNTS,
+  ...verseTables(asvMetadata),
   order: EDITION_ORDER.asv,
   psalmSchemes: ["hebrew", "greek"],
 };
@@ -135,7 +144,7 @@ const DRA: Translation = {
     format: "USFX",
   },
   editionId: "dra",
-  verseCounts: DRA_VERSE_COUNTS,
+  ...verseTables(draMetadata),
   order: EDITION_ORDER.dra,
   // The Greek division is what this edition prints, so addressing it in
   // Greek numbering is a bounds check against its own verse counts, not a
@@ -166,7 +175,7 @@ const SBLGNT: Translation = {
     format: "SBLGNT XML",
   },
   editionId: "sblgnt",
-  verseCounts: SBLGNT_VERSE_COUNTS,
+  ...verseTables(sblgntMetadata),
   order: EDITION_ORDER.sblgnt,
   // A critical Greek text, not a translation numbered against the Hebrew or
   // Greek Psalter — the numbering question this field answers doesn't apply.

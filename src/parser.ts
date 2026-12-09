@@ -32,7 +32,10 @@ export interface RefSegment {
   readonly end: VerseRef;
 }
 
+type PassagePart = RefSegment | { readonly title: number };
+
 export interface ParsedReference {
+  readonly parts: readonly PassagePart[];
   /** Normalized for display, e.g. "1 Corinthians 13:4-7,13". */
   readonly reference: string;
   readonly book: string;
@@ -52,6 +55,7 @@ export interface ParsedReference {
  */
 export type ParseErrorKind =
   | "syntax"
+  | "too_large"
   | "ambiguous"
   | "unknown_book"
   | "unavailable"
@@ -98,6 +102,11 @@ export function verseCount(
   return versificationOf(translation).verseCounts[bookId]?.[chapter - 1] ?? 0;
 }
 
+/** Convert a one-based storage position within a chapter to its printed verse number. */
+export function printedVerse(book: string, chapter: number, ordinal: number, translation: string): number {
+  return resolveTranslation(translation).sparseChapters[`${book}.${chapter}`]?.[ordinal - 1] ?? ordinal;
+}
+
 export function sequenceOf(
   bookId: string,
   chapter: number,
@@ -114,7 +123,16 @@ export function sequenceOf(
   if (offset === undefined) {
     throw new ParseError(`${bookId} has no chapter ${chapter}`, "out_of_range");
   }
-  return start + offset + (verse - 1);
+  const numbers = resolveTranslation(translation).sparseChapters[`${bookId}.${chapter}`];
+  const ordinal = numbers === undefined ? verse : numbers.indexOf(verse) + 1;
+  const total = verseCount(bookId, chapter, translation);
+  if (!Number.isInteger(ordinal) || ordinal < 1 || ordinal > total) {
+    const detail = numbers === undefined
+      ? `${displayName(bookId)} ${chapter} only has ${total} verses`
+      : `${displayName(bookId)} ${chapter} has no verse ${verse} in this edition`;
+    throw new ParseError(detail, "out_of_range");
+  }
+  return start + offset + ordinal - 1;
 }
 
 /* ------------------------------------------------------------------ *
@@ -357,7 +375,7 @@ function parseSegments(numericPart: string, singleChapterBook: boolean): RawSegm
     const [leftRaw, rightRaw] = splitOnDash(text);
 
     const left = parsePoint(leftRaw, carriedChapter, singleChapterBook);
-    carriedChapter = left.chapter;
+    carriedChapter = left.verse === null ? null : left.chapter;
 
     if (rightRaw === null) {
       segments.push({
@@ -369,14 +387,14 @@ function parseSegments(numericPart: string, singleChapterBook: boolean): RawSegm
       continue;
     }
 
-    const right = parsePoint(rightRaw, left.chapter, singleChapterBook);
+    const right = parsePoint(rightRaw, carriedChapter, singleChapterBook);
     segments.push({
       startChapter: left.chapter,
       startVerse: left.verse,
       endChapter: right.chapter,
       endVerse: right.verse,
     });
-    carriedChapter = right.chapter;
+    carriedChapter = right.verse === null ? null : right.chapter;
   }
   return segments;
 }
@@ -485,6 +503,7 @@ export function parseReference(
   input: string,
   options: {
     readonly numbering?: Numbering;
+    readonly maxVerses?: number;
     /**
      * Which edition's versification to resolve against. A coordinate is only
      * meaningful paired with an edition; the default keeps existing callers
@@ -531,12 +550,17 @@ export function parseReference(
   // A bare book name means the whole book.
   const rawSegments: RawSegment[] =
     numericPart === ""
-      ? [{ startChapter: 1, startVerse: 1, endChapter: chapters, endVerse: null }]
+      ? [{ startChapter: 1, startVerse: null, endChapter: chapters, endVerse: null }]
       : parseSegments(numericPart, singleChapterBook);
 
-  let includeTitle = false;
-  let titleChapter: number | null = null;
-  const segments: RefSegment[] = [];
+  const parts: PassagePart[] = [];
+  let verseTotal = 0;
+  function count(amount: number) {
+    verseTotal += amount;
+    if (options.maxVerses !== undefined && verseTotal > options.maxVerses) {
+      throw new ParseError(`That reference exceeds the limit of ${options.maxVerses} verses. Request a smaller range.`, "too_large");
+    }
+  }
 
   for (const raw of rawSegments) {
     const startChapter = raw.startChapter ?? 1;
@@ -544,63 +568,49 @@ export function parseReference(
     validateChapter(book, startChapter, translation);
     validateChapter(book, endChapter, translation);
 
-
-    let startVerse: number;
-    let endVerse: number;
-
     if (numbering !== "english") {
-      const start = resolvePsalm(numbering, startChapter, raw.startVerse ?? 1, translation);
-      const end = resolvePsalm(
-        numbering,
-        endChapter,
-        raw.endVerse ?? psalmVerseCount(numbering, endChapter, translation),
-        translation,
-      );
-
-      if (start.kind === "title") {
-        includeTitle = true;
-        titleChapter = start.psalm;
+      // Walk the requested coordinates. An interior verse may be a title, a
+      // second label for the same text, or a conversion the edition cannot make.
+      const first = raw.startVerse ?? 1;
+      const last = raw.endVerse ?? psalmVerseCount(numbering, endChapter, translation);
+      resolvePsalm(numbering, startChapter, first, translation);
+      resolvePsalm(numbering, endChapter, last, translation);
+      if (startChapter > endChapter || (startChapter === endChapter && first > last)) {
+        throw new ParseError("Reference range runs backwards");
       }
-      // A range that ends on a superscription covers nothing but that title.
-      if (end.kind === "title") {
-        includeTitle = true;
-        titleChapter = end.psalm;
-        continue;
+      let previous: PassagePart | undefined;
+      for (let chapter = startChapter; chapter <= endChapter; chapter++) {
+        const until = chapter === endChapter ? last : psalmVerseCount(numbering, chapter, translation);
+        for (let verse = chapter === startChapter ? first : 1; verse <= until; verse++) {
+          const resolved = resolvePsalm(numbering, chapter, verse, translation);
+          if (resolved.kind === "title") {
+            if (previous && "title" in previous && previous.title === resolved.psalm) continue;
+            previous = { title: resolved.psalm };
+          } else {
+            const sequence = sequenceOf(book, resolved.psalm, resolved.verse, translation);
+            const point = { book, chapter: resolved.psalm, verse: resolved.verse, sequence };
+            if (previous && "end" in previous) {
+              if (sequence === previous.end.sequence) continue;
+              if (sequence === previous.end.sequence + 1) {
+                previous = { start: previous.start, end: point };
+                parts[parts.length - 1] = previous;
+                count(1);
+                continue;
+              }
+            }
+            previous = { start: point, end: point };
+          }
+          parts.push(previous);
+          count(1);
+        }
       }
-
-      // Greek numbering can move the psalm as well as the verse, so the
-      // English chapter comes from the resolved position, not the input.
-      const startPsalm = start.psalm;
-      const startEnglishVerse = start.kind === "title" ? 1 : start.verse;
-      const startRef: VerseRef = {
-        book,
-        chapter: startPsalm,
-        verse: startEnglishVerse,
-        sequence: sequenceOf(book, startPsalm, startEnglishVerse, translation),
-      };
-      const endRef: VerseRef = {
-        book,
-        chapter: end.psalm,
-        verse: end.verse,
-        sequence: sequenceOf(book, end.psalm, end.verse, translation),
-      };
-      if (endRef.sequence < startRef.sequence) {
-        throw new ParseError(
-          `Reference range runs backwards: Psalm ${startChapter}:${raw.startVerse ?? 1}` +
-            ` is after ${endChapter}:${raw.endVerse ?? ""}`,
-          "syntax",
-        );
-      }
-      segments.push({ start: startRef, end: endRef });
       continue;
     }
 
-    {
-      startVerse = raw.startVerse ?? 1;
-      endVerse = raw.endVerse ?? verseCount(book, endChapter, translation);
-      validateVerse(book, startChapter, startVerse, translation);
-      validateVerse(book, endChapter, endVerse, translation);
-    }
+    const startVerse = raw.startVerse ?? printedVerse(book, startChapter, 1, translation);
+    const endVerse = raw.endVerse ?? printedVerse(
+      book, endChapter, verseCount(book, endChapter, translation), translation,
+    );
 
     const start: VerseRef = {
       book,
@@ -620,19 +630,19 @@ export function parseReference(
           ` is after ${endChapter}:${endVerse}`,
       );
     }
-    segments.push({ start, end });
+    parts.push({ start, end });
+    count(end.sequence - start.sequence + 1);
   }
 
-  const verseTotal =
-    segments.reduce((sum, segment) => sum + (segment.end.sequence - segment.start.sequence + 1), 0) +
-    (includeTitle ? 1 : 0);
-
-  if (segments.length === 0 && !includeTitle) {
-    throw new ParseError("Reference selects no verses");
-  }
+  const segments = parts.filter((part) => "start" in part);
+  const titles = parts.filter((part) => "title" in part);
+  const titleChapter = titles[0]?.title ?? null;
+  const includeTitle = titles.length > 0;
+  const reference = formatReference(book, segments, numericPart, numbering, parts.length === 1 ? titleChapter : null);
 
   return {
-    reference: formatReference(book, segments, includeTitle, titleChapter, numbering),
+    reference,
+    parts,
     book,
     numbering,
     includeTitle,
@@ -656,42 +666,18 @@ function validateChapter(
   }
 }
 
-function validateVerse(
-  book: string,
-  chapter: number,
-  verse: number,
-  translation: string,
-): void {
-  const total = verseCount(book, chapter, translation);
-  if (verse < 1 || verse > total) {
-    throw new ParseError(
-      `${displayName(book)} ${chapter} only has ${total} verses`,
-      "out_of_range",
-    );
-  }
-}
-
 function formatReference(
   book: string,
   segments: readonly RefSegment[],
-  includeTitle: boolean,
-  titleChapter: number | null,
+  numericPart: string,
   numbering: Numbering,
+  singleTitle: number | null,
 ): string {
   const name = displayName(book);
-  const scheme =
-    numbering === "hebrew"
-      ? " (Hebrew numbering)"
-      : numbering === "greek"
-        ? " (Greek numbering)"
-        : "";
-
-  // A request that resolves to nothing but a superscription still has to say
-  // which chapter's superscription it is.
-  if (segments.length === 0) {
-    return titleChapter === null
-      ? `${name} title${scheme}`
-      : `${name} ${titleChapter} title${scheme}`;
+  if (numbering !== "english") {
+    const label = singleTitle === null ? numericPart : `${singleTitle} title`;
+    const scheme = numbering === "hebrew" ? "Hebrew" : "Greek";
+    return `${[name, label].filter(Boolean).join(" ")} (${scheme} numbering)`;
   }
 
   const parts: string[] = [];
@@ -709,8 +695,7 @@ function formatReference(
     }
     lastChapter = end.chapter;
   }
-  const titleMark = includeTitle ? " with title" : "";
-  return `${name} ${parts.join(",")}${titleMark}${scheme}`;
+  return `${name} ${parts.join(",")}`;
 }
 
 /**
@@ -767,6 +752,6 @@ export function locate(
   return {
     book: bookId,
     chapter: chapterIndex + 1,
-    verse: withinBook - offsets[chapterIndex]! + 1,
+    verse: printedVerse(bookId, chapterIndex + 1, withinBook - offsets[chapterIndex]! + 1, translation),
   };
 }

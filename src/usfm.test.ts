@@ -15,12 +15,13 @@
  * equivalence. The archive tests are skipped when `.cache/` has not been
  * populated, so a fresh clone still runs green without a 19 MB download.
  */
+import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { parseUsfm, UnknownMarkerError } from "./usfm.ts";
 import { sumLedger } from "./document.ts";
 
-const BUNDLE = new URL("../.cache/asv-usfm", import.meta.url).pathname;
+const BUNDLE = join(import.meta.dir, "../.cache/asv-usfm");
 const hasArchive = existsSync(BUNDLE);
 
 function book(body: string, id = "GEN"): string {
