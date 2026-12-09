@@ -1,6 +1,6 @@
 # State — read this first
 
-Last updated 11 September 2026 · public repo · deployed
+Last updated 9 December 2026 · public repo · deployed
 
 This file is a **progress tracker**, not the source of truth. The code is the
 source of truth; this exists so a session does not re-derive what an earlier one
@@ -67,8 +67,8 @@ the command that refreshes it; re-run before relying on one.
 | Measurement | Value | Refresh with |
 |---|---|---|
 | Contract | 62/62 responses conform to `openapi.yaml` on the local Worker (9 December), including the edition catalog, critical apparatus, and chapter responses from all three editions | `bun run check:contract` |
-| Bundle | 4.89 MB gzip against a 10 MB limit (paid plan; 3 MB is free-tier, which this deployment now exceeds) — 11 September deploy output, after adding the SBLGNT text and apparatus | `bun run deploy` output, or `check:platform --probe-limit` |
-| Production CPU | median 9-39 ms, worst 47-112 ms over eight runs (10 September, before the SBLGNT deploy — **not re-measured since**; the passage-read and apparatus-lookup paths both grew a translation-keyed branch, so treat this number as stale until re-checked, not as current). No CPU cap enforced. | `bun run check:platform` |
+| Bundle | 4,889 KiB gzip — 4.77 MB as `check:platform` counts it — against a 10 MB limit (paid plan; 3 MB is free-tier, which this deployment exceeds). 9 December deploy output, with all three editions, the apparatus and the sparse-chapter verse labels. The earlier "4.89 MB" was this same KiB figure misread as MB, not a larger bundle | `bun run deploy` output, or `check:platform --probe-limit` |
+| Production CPU | median 9-26 ms, worst 44-77 ms over three runs (9 December, straight after the deploy carrying the SBLGNT and its apparatus). Within the 45/130 ms claims and inside the 10 September range of 9-39 / 47-112, so the translation-keyed branches cost nothing measurable. No CPU cap enforced. | `bun run check:platform` |
 | Repo | `github.com/hellobensmith/colophon`, **public** | — |
 
 ```bash
