@@ -80,7 +80,8 @@ bun run check:contract      # live responses against openapi.yaml (server must b
 bun run check:platform      # re-measures the platform claims below against production
 bun run check:platform --probe-limit   # also verifies the real bundle limit
 bun conformance/run.ts --cached   # replay the matrix offline
-bun run deploy
+bun run deploy              # CI does this on every green push to main
+bun scripts/verify-deploy.ts   # production serves this checkout's data?
 ```
 
 ---
