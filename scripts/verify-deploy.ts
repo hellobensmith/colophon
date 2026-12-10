@@ -13,16 +13,17 @@
  *   bun scripts/verify-deploy.ts [base-url]
  */
 import { readdirSync } from "node:fs";
+import { join } from "node:path";
 
 const base = process.argv[2] ?? "https://colophon.hellobensmith.workers.dev";
-const dataDir = new URL("../src/data/", import.meta.url);
+const dataDir = join(import.meta.dir, "../src/data");
 const ATTEMPTS = 6;
 const WAIT_MS = 5_000;
 
 const editions = readdirSync(dataDir, { withFileTypes: true })
   .filter((entry) => entry.isDirectory())
   .map((entry) => entry.name)
-  .sort();
+  .sort((a, b) => a.localeCompare(b, "en"));
 
 async function servedGeneration(id: string): Promise<string | null> {
   const url = `${base}/passages?ref=${encodeURIComponent("John 1:1")}&translation=${id}&deploycheck=${Date.now()}`;
@@ -43,9 +44,13 @@ async function servedGeneration(id: string): Promise<string | null> {
 
 let failures = 0;
 for (const id of editions) {
-  const manifest = (await Bun.file(new URL(`${id}/manifest.json`, dataDir)).json()) as {
-    generationId: string;
-  };
+  const manifest: unknown = JSON.parse(await Bun.file(join(dataDir, id, "manifest.json")).text());
+  if (
+    typeof manifest !== "object" || manifest === null ||
+    !("generationId" in manifest) || typeof manifest.generationId !== "string"
+  ) {
+    throw new Error(`src/data/${id}/manifest.json has no string generationId`);
+  }
   let served: string | null = null;
   // Isolates still running the previous version can answer for a few seconds.
   for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
