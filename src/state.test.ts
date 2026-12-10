@@ -112,6 +112,10 @@ describe("STATE.md references nothing that has been removed", () => {
     for (const file of new Bun.Glob("{src,scripts,conformance}/**/*.ts").scanSync(".")) {
       body += await Bun.file(file).text();
     }
+    // CI configuration is code too: the deploy secret is named only there.
+    for (const file of new Bun.Glob(".github/workflows/*.yml").scanSync({ cwd: ".", dot: true })) {
+      body += await Bun.file(file).text();
+    }
     const symbols = new Set(
       [...prose.matchAll(/`([A-Z][A-Z0-9_]{2,}|[a-z][a-zA-Z0-9]*\(\))`/g)].map((m) =>
         m[1]!.replace(/\(\)$/, ""),
