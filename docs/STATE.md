@@ -474,6 +474,16 @@ know what an apparatus is.
   explicit encoding, or the Write tool.
 - **Verify tool exit codes directly.** `bun run typecheck | tail` reports
   `tail`'s status, not `tsc`'s. A failing typecheck was reported as passing once.
+- **CI deploys with a token that expires 10 December 2027.** The `deploy` job
+  in `.github/workflows/ci.yml` reads `CLOUDFLARE_API_TOKEN` from the GitHub
+  `production` environment. It has exactly Workers Scripts Edit and Account
+  Settings Read on one account, plus User Details and Memberships Read; no zone
+  access, because nothing is routed. When it expires the deploy job fails with
+  an auth error while `main` moves on, the same silent drift a lapsed local
+  Wrangler login caused on 9 December. Make a new token with the same
+  permissions and run `gh secret set CLOUDFLARE_API_TOKEN --env production`.
+- **The pre-commit hook does not typecheck; CI does.** Run
+  `bun run typecheck` before pushing, or CI fails and skips the deploy.
 
 ---
 
